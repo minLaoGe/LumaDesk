@@ -188,8 +188,47 @@
       [aria-checked='true'] .switch::before {
         transform: translateX(12px);
       }
-      .toggle:disabled[aria-checked='true'] {
-        opacity: 1;
+      .toggle[aria-disabled='true'] {
+        opacity: 0.5;
+        filter: grayscale(1);
+        cursor: help;
+      }
+      #power-confirm {
+        margin: 0 10px;
+        padding: 9px 2px 11px;
+        border-top: 1px solid var(--track);
+        font-size: 12px;
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+      }
+      #power-confirm strong {
+        display: block;
+        font-size: 13px;
+        margin-bottom: 4px;
+      }
+      #replacement {
+        margin-top: 5px;
+        width: 100%;
+        font: inherit;
+      }
+      .confirm-actions {
+        margin-top: 10px;
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+      .confirm-actions button {
+        padding: 4px 12px;
+        border-radius: 7px;
+        background: var(--hover);
+        font-weight: 500;
+      }
+      .confirm-actions [data-a=confirm-off] {
+        color: white;
+        background: #086ada;
+      }
+      .confirm-actions button:active {
+        filter: brightness(.85);
       }
       .label.off {
         opacity: 0.66;
@@ -727,22 +766,80 @@
           : tr('更多显示器选项', 'More Display Options');
         return `<div class="controls">${controls}</div>${arrow('more-controls', open, options)}`;
       }
+      // A secondary with no offReason has passed the engine's physical-display
+      // checks for both itself and the current main. Rust checks both IDs again.
+      function replacements() {
+        return displays.filter((s) => !s.main && !s.virtual && !s.mirror && !s.offReason &&
+          !displays.some((other) => other.mirror === s.id));
+      }
       function powerReason(d) {
         if (locked) return tr('请先确认正在试用的分辨率', 'Confirm the new resolution first.');
         if (busy) return tr('正在更新显示器', 'Updating displays…');
         if (d.offline) return '';
-        if (d.main)
-          return tr(
-            '主屏不能关闭，请先将另一台显示器设为主屏',
-            'Set another display as the main display before turning this one off.',
-          );
         if (d.virtual)
           return tr('请在显示器的详细信息中移除虚拟屏', 'Remove this virtual screen in Display Settings.');
         if (d.mirror || displays.some((s) => s.mirror === d.id))
           return tr('请先解除镜像', 'Turn off mirroring first.');
+        if (d.main)
+          return replacements().length ? '' : tr(
+            '请先连接或打开另一台可用的实体显示器，才能关闭当前主屏。',
+            'Connect or turn on another physical display before turning off the main display.',
+          );
         if (!displays.some((s) => s.main && !s.virtual && !s.mirror))
           return tr('需要一台独立工作的实体主屏', 'Choose a physical main display with mirroring off.');
         return d.offReason || '';
+      }
+      function dismissPower() {
+        const box = $('#power-confirm');
+        if (!box) return;
+        box.previousElementSibling.querySelector('.toggle').setAttribute('aria-expanded', 'false');
+        box.remove();
+        fit();
+      }
+      window.dismissPower = dismissPower;
+      function offerHandoff(button, screen) {
+        if ($('#power-confirm')) return dismissPower();
+        clearTimeout(statusTimer);
+        $('#status').textContent = '';
+        const choices = replacements();
+        if (!choices.length) return report(powerReason(screen));
+        const first = esc(nameOf(choices[0]));
+        const name = esc(nameOf(screen));
+        const message = choices.length === 1
+          ? tr(`先将「${first}」设为主屏。确认新主屏可用后，再关闭「${name}」的画面。`,
+               `Make ${first} the main display. Once it’s active, turn off ${name}.`)
+          : `<label>${tr('选择接替的主屏', 'Choose the new main display')}
+              <select id="replacement">${choices.map((s) =>
+                `<option value="${esc(s.uuid)}">${esc(nameOf(s))}</option>`).join('')}</select></label>`;
+        const box = document.createElement('div');
+        box.id = 'power-confirm';
+        box.setAttribute('role', 'group');
+        box.setAttribute('aria-labelledby', 'power-title');
+        box.dataset.targetUuid = screen.uuid;
+        box.dataset.replacementUuid = choices[0].uuid;
+        box.innerHTML = `<strong id="power-title">${tr(`关闭主屏「${name}」？`, `Turn off ${name}?`)}</strong>
+          ${message}
+          <div class="confirm-actions">
+            <button data-a="cancel-off">${tr('取消', 'Cancel')}</button>
+            <button data-a="confirm-off">${tr('切换并关闭', 'Switch & Turn Off')}</button>
+          </div>`;
+        button.closest('.head').after(box);
+        button.setAttribute('aria-expanded', 'true');
+        fit();
+        box.querySelector('[data-a=cancel-off]').focus({ preventScroll: true });
+        box.scrollIntoView({ block: 'nearest' });
+      }
+      function confirmHandoff(button, screen) {
+        const box = button.closest('#power-confirm');
+        if (!box || !box.isConnected) return;
+        if (writes.size)
+          return report(tr('正在保存显示器设置，请稍后再确认。', 'Wait for the display settings to finish saving, then confirm again.'));
+        const uuid = box.querySelector('select')?.value ?? box.dataset.replacementUuid;
+        const next = replacements().find((s) => s.uuid === uuid);
+        dismissPower();
+        if (!next || !screen?.main || screen.uuid !== box.dataset.targetUuid || powerReason(screen))
+          return report(tr('屏幕连接已变化，请重新选择。', 'Displays changed. Select the display again.'));
+        return change('disconnectMain', [screen], { replacementId: next.id, replacementUuid: next.uuid });
       }
       function head(d) {
         const on = !d.offline,
@@ -750,12 +847,14 @@
           reason = powerReason(d);
         const name = esc(nameOf(d)),
           primary = tr('主屏幕', 'Main Display'),
-          action = on ? tr(`关闭「${name}」`, `Turn off ${name}`) : tr(`打开「${name}」`, `Turn on ${name}`);
+          action = d.main
+            ? tr(`切换主屏并关闭「${name}」…`, `Switch the main display and turn off ${name}…`)
+            : on ? tr(`关闭「${name}」`, `Turn off ${name}`) : tr(`打开「${name}」`, `Turn on ${name}`);
         return `<div class="head">
     <button class="label${on ? '' : ' off'}" data-a="${on ? 'expand' : 'restore'}" title="${on ? name : action}" ${on ? 'aria-expanded="' + open + '"' : reason ? 'disabled' : ''}>
       ${icon(d.builtin ? 'laptop' : d.virtual ? 'virtual' : 'screen')}<span>${name}</span>${d.main ? `<strong title="${primary}" aria-label="${primary}">M</strong>` : ''}${d.mirror ? icon('mirror') : ''}
     </button>
-    <button class="toggle" role="switch" aria-checked="${on}" aria-label="${action}" title="${esc(reason) || action}" data-a="${on ? 'power' : 'reconnect'}" ${reason ? 'disabled' : ''}><i class="switch"></i></button>
+    <button class="toggle" role="switch" aria-checked="${on}" aria-label="${reason ? name + ' · ' + esc(reason) : action}" title="${esc(reason) || action}" data-a="${on ? 'power' : 'reconnect'}" ${busy || locked ? 'disabled' : reason ? 'aria-disabled="true"' : d.main ? 'aria-expanded="false"' : ''}><i class="switch"></i></button>
   </div>`;
       }
       function render() {
@@ -814,7 +913,8 @@
           }
         }
       }
-      async function load() {
+      async function load(waitForControls = true) {
+        dismissPower();
         const token = ++generation;
         const [list, settings] = await Promise.all([cmd('list'), cmd('settings')]);
         if (token !== generation) return;
@@ -844,7 +944,9 @@
               'Confirm or revert the new display mode in the main window.',
             ),
           );
-        await Promise.all(displays.filter((d) => expanded.get(d.uuid)).map((d) => inspect(d, token)));
+        const reads = Promise.all(displays.filter((d) => expanded.get(d.uuid)).map((d) => inspect(d, token)));
+        if (waitForControls) await reads;
+        else reads.catch(report);
       }
       async function reloadMenu() {
         if (busy || writes.size || drag) {
@@ -878,6 +980,16 @@
         if (busy || locked || writes.size)
           return report(tr('正在更新显示器，请稍后再试', 'Updating displays. Try again in a moment.'));
         const errors = [];
+        const power = ['disconnect', 'disconnectMain', 'reconnect'].includes(op);
+        let progress;
+        if (power) {
+          clearTimeout(statusTimer);
+          progress = op === 'disconnectMain'
+            ? tr('正在切换主屏并关闭原主屏…', 'Switching main displays and turning off the previous one…')
+            : op === 'disconnect' ? tr('正在关闭显示器…', 'Turning off display…')
+            : tr('正在打开显示器…', 'Turning on display…');
+          $('#status').textContent = progress;
+        }
         busy = true;
         ++generation;
         render();
@@ -889,7 +1001,8 @@
               errors.push(e.message || String(e));
             }
           }
-          await load();
+          // Do not make a reconnect wait for slow monitor brightness reads.
+          await load(!power);
           for (const d of targets) {
             const online = displays.find((s) => s.uuid === d.uuid),
               offline = saved.some((s) => s.uuid === d.uuid);
@@ -913,8 +1026,9 @@
               ok =
                 op === 'main'
                   ? online?.main
-                  : op === 'disconnect'
-                    ? !online && offline
+                  : op === 'disconnect' || op === 'disconnectMain'
+                    ? !online && offline && (op !== 'disconnectMain' ||
+                      displays.some((s) => s.main && s.uuid === params.replacementUuid))
                     : online && !offline;
             if (!ok && !errors.length)
               errors.push(
@@ -926,6 +1040,7 @@
           }
           if (errors.length) report(errors.join(tr('，', ' · ')));
         } finally {
+          if (progress && $('#status').textContent === progress) $('#status').textContent = '';
           busy = false;
           render();
           drain();
@@ -933,6 +1048,7 @@
       }
       async function act(button) {
         const a = button.dataset.a;
+        if (!['power', 'confirm-off', 'cancel-off'].includes(a)) dismissPower();
         const holder = button.closest('[data-screen],[data-saved]');
         const d = holder?.hasAttribute('data-saved')
           ? saved.find((s) => s.id === +holder.dataset.saved)
@@ -969,11 +1085,19 @@
             tools();
             return;
           }
+          case 'cancel-off':
+            return dismissPower();
+          case 'confirm-off':
+            return confirmHandoff(button, d);
           case 'power':
           case 'reconnect':
-          case 'restore':
-            if (!powerReason(d)) return change(d.offline ? 'reconnect' : 'disconnect', [d]);
-            return;
+          case 'restore': {
+            if (!d) return reloadMenu();
+            const reason = powerReason(d);
+            if (reason) return report(reason);
+            if (d.main) return offerHandoff(button, d);
+            return change(d.offline ? 'reconnect' : 'disconnect', [d]);
+          }
           case 'main':
             return change('main', [d]);
           case 'reconnect-all':
@@ -1185,6 +1309,10 @@
       }
       window.addEventListener('blur', () => endDrag(false));
       document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && $('#power-confirm')) {
+          e.preventDefault();
+          return dismissPower();
+        }
         if (e.key === 'Escape' && drag) {
           e.preventDefault();
           return endDrag(false);

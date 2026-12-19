@@ -249,7 +249,7 @@ impl Engine {
             "quit" => {
                 let revert = self.finish(false);
                 self.colors.reset_all();
-                let restore = self.power.restore_all();
+                let restore = self.power.restore_all(&self.owned);
                 for id in self.owned.drain() {
                     unsafe { ld_remove_virtual(id) };
                 }
@@ -272,6 +272,7 @@ impl Engine {
                 v["uuid"]
                     .as_str()
                     .ok_or(tr("缺少副屏标识", "Missing secondary display ID"))?,
+                &self.owned,
             )?;
             return Ok(Value::Null);
         }
@@ -329,6 +330,23 @@ impl Engine {
                 self.colors.reset(id)?;
                 self.tones.remove(&d.uuid);
                 self.power.disconnect(d, &self.owned)?;
+            }
+            // Sent only after the user confirms this particular pair.
+            "disconnectMain" => {
+                let replacement = lookup(
+                    &screens,
+                    param(v, "replacementId")?,
+                    v["replacementUuid"]
+                        .as_str()
+                        .ok_or(tr("缺少替代屏标识", "Missing replacement display ID"))?,
+                )?;
+                self.power
+                    .disconnect_main(d, replacement, &self.owned, || {
+                        self.colors.reset(id)?;
+                        self.tones.remove(&d.uuid);
+                        Ok(())
+                    })?;
+                return Ok(json!({"name":d.name, "builtin":d.builtin}));
             }
             "inspect" if virt => return Ok(json!({"errors":{}})),
             "inspect" => return Ok(controls::inspect(d)),

@@ -87,16 +87,20 @@ static const CGFloat menuWidth = 282;
 @property(strong) WKWebView *menuWeb;
 @property(strong) NSString *menuPage;
 @property(strong) NSDictionary *pendingNavigation;
-@property(assign) BOOL previewMenu, panelReady, menuChanged;
+@property(assign) BOOL previewMenu, panelReady, menuChanged, powerBusy;
 @property(assign) CGFloat menuHeight;
 @property(strong) NSMenuItem *hotOption, *sleepOption, *secondaryOption, *selected;
 @property(strong) NSPanel *hud;
+@property(strong) NSPanel *recoveryPanel;
+@property(strong) NSButton *restoreButton;
+@property(strong) NSDictionary *recoveryTarget;
 @property(assign) uint64_t hudCount;
 @property(strong) NSString *page, *snapshot;
 @property(strong) dispatch_queue_t queue;
 @property(assign) BOOL hasHotkeys, quitting;
 @property(assign) IOPMAssertionID sleepAssertion;
 - (void)refreshNow;
+- (void)runPower:(NSDictionary *)request fromMenu:(BOOL)fromMenu reply:(void (^)(id, NSString *))reply;
 @end
 
 static EventHotKeyRef hotkeys[4];
@@ -242,11 +246,21 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
     [self refresh:nil];
 }
 - (void)manageSecondary:(id)sender {
-    if (self.quitting || !self.secondaryOption.enabled)
+    if (self.quitting || self.powerBusy || !self.secondaryOption.enabled)
+        return;
+    NSDictionary *expected = self.secondaryOption.representedObject;
+    if (!expected)
         return;
     [self showPanel];
-    // Use the same selected panel, busy state and direction as the in-window switch.
-    [self.web evaluateJavaScript:@"window.manageSecondary?.()" completionHandler:nil];
+    // A menu from before a handoff must never toggle the new secondary by mistake.
+    [self.web callAsyncJavaScript:@"return await window.manageSecondary(expected)"
+                        arguments:@{@"expected" : expected}
+                          inFrame:nil
+                   inContentWorld:WKContentWorld.pageWorld
+                completionHandler:^(id result, NSError *error) {
+                    if (error)
+                        [self refresh:nil];
+                }];
 }
 - (void)change:(NSMenuItem *)sender {
     [self.web evaluateJavaScript:[NSString stringWithFormat:@"window.shortcut?.(%ld)", (long)sender.tag]
@@ -349,6 +363,7 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
 }
 - (void)popoverDidClose:(NSNotification *)note {
     [self.item.button highlight:NO];
+    [self.menuWeb evaluateJavaScript:@"window.dismissPower?.()" completionHandler:nil];
     if (self.menuChanged && !self.quitting) {
         self.menuChanged = NO;
         [self.web evaluateJavaScript:@"window.rescan?.()" completionHandler:nil];
@@ -356,6 +371,98 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
 }
 - (void)openSettings:(id)sender {
     [self navigate:@{@"page" : @"settings"}];
+}
+// A change of primary display can remove the old popover anchor. The new
+// display's menu bar can also be too narrow to accommodate the status item.
+- (void)dismissRecovery:(id)sender {
+    [self.recoveryPanel orderOut:nil];
+    self.recoveryPanel = nil;
+    self.restoreButton = nil;
+    self.recoveryTarget = nil;
+}
+- (void)restorePrevious:(id)sender {
+    if (!self.quitting && !self.powerBusy && sender == self.restoreButton && self.recoveryTarget)
+        [self runPower:self.recoveryTarget fromMenu:NO reply:nil];
+}
+- (void)offerRecovery:(NSDictionary *)request info:(id)info {
+    [self dismissRecovery:nil];
+    if (![info isKindOfClass:NSDictionary.class] || !request[@"id"] || !request[@"uuid"])
+        return;
+    NSScreen *screen = NSScreen.screens.firstObject;
+    if (!screen)
+        return;
+    self.recoveryTarget = @{@"op" : @"reconnect", @"id" : request[@"id"], @"uuid" : request[@"uuid"]};
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 346, 86)
+                                                styleMask:NSWindowStyleMaskNonactivatingPanel |
+                                                          NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView
+                                                  backing:NSBackingStoreBuffered defer:NO];
+    self.recoveryPanel = panel;
+    panel.titleVisibility = NSWindowTitleHidden;
+    panel.titlebarAppearsTransparent = YES;
+    panel.movableByWindowBackground = YES;
+    panel.level = NSFloatingWindowLevel;
+    panel.hidesOnDeactivate = NO;
+    panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    NSString *name = [info[@"builtin"] boolValue] ? LDText(@"内建显示器", @"Built-in Display") : info[@"name"];
+    panel.title = [NSString stringWithFormat:LDText(@"%@ 已关闭", @"%@ is off"), name];
+    NSTextField *label = [NSTextField labelWithString:panel.title];
+    label.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    label.frame = NSMakeRect(16, 51, 314, 20);
+    [panel.contentView addSubview:label];
+    NSButton *dismiss = [NSButton buttonWithTitle:LDText(@"保持关闭", @"Keep Off") target:self action:@selector(dismissRecovery:)];
+    self.restoreButton = [NSButton buttonWithTitle:LDText(@"重新打开", @"Turn Back On") target:self action:@selector(restorePrevious:)];
+    self.restoreButton.toolTip = name;
+    self.restoreButton.bezelColor = NSColor.controlAccentColor;
+    dismiss.frame = NSMakeRect(10, 9, 158, 32);
+    self.restoreButton.frame = NSMakeRect(173, 9, 163, 32);
+    [panel.contentView addSubview:dismiss];
+    [panel.contentView addSubview:self.restoreButton];
+    NSRect bounds = screen.visibleFrame;
+    [panel setFrameOrigin:NSMakePoint(NSMidX(bounds) - NSWidth(panel.frame) / 2, NSMinY(bounds) + 48)];
+    [panel orderFrontRegardless];
+}
+- (void)runPower:(NSDictionary *)request fromMenu:(BOOL)fromMenu reply:(void (^)(id, NSString *))reply {
+    if (self.powerBusy || self.quitting) {
+        if (reply)
+            reply(nil, LDText(@"正在切换显示器，请稍后重试", @"A display is switching. Try again shortly."));
+        return;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+    if (!data) {
+        if (reply)
+            reply(nil, LDText(@"命令格式无效", @"Invalid command format"));
+        return;
+    }
+    NSString *payload = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    self.powerBusy = YES;
+    self.restoreButton.enabled = NO;
+    self.secondaryOption.enabled = NO;
+    dispatch_async(self.queue, ^{
+        NSString *result = callEngine(payload);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.powerBusy = NO;
+            self.restoreButton.enabled = YES;
+            NSDictionary *response = engineReply(result);
+            NSString *op = request[@"op"];
+            if (!self.quitting) {
+                if ([response[@"ok"] boolValue]) {
+                    if (!self.snapshot.length && [op isEqual:@"disconnectMain"])
+                        [self offerRecovery:request info:response[@"data"]];
+                    if ([op isEqual:@"reconnect"] && [request[@"uuid"] isEqual:self.recoveryTarget[@"uuid"]])
+                        [self dismissRecovery:nil];
+                } else if (!reply || (fromMenu && !self.popover.shown)) {
+                    [self showHUD:response key:op];
+                }
+                if (fromMenu || !reply)
+                    [self.web evaluateJavaScript:@"window.powerChanged?.()" completionHandler:nil];
+                if (!fromMenu && self.popover.shown)
+                    [self.menuWeb evaluateJavaScript:@"window.reloadMenu?.()" completionHandler:nil];
+            }
+            if (reply)
+                reply(result, nil);
+        });
+    });
 }
 - (void)menus {
     NSMenu *main = [NSMenu new];
@@ -491,8 +598,10 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
                                                                  : WKNavigationActionPolicyCancel);
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
-    if (view == self.web)
+    if (view == self.web) {
         self.panelReady = NO;
+        self.secondaryOption.enabled = NO;
+    }
     [view loadHTMLString:loadingPage(view == self.menuWeb ? self.menuPage : self.page) baseURL:nil];
 }
 - (void)savePreview {
@@ -532,7 +641,8 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
         if (!self.snapshot.length && [v[@"title"] isKindOfClass:NSString.class]) {
             self.secondaryOption.title = v[@"title"];
             self.secondaryOption.state = [v[@"on"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
-            self.secondaryOption.enabled = [v[@"enabled"] boolValue];
+            self.secondaryOption.representedObject = v;
+            self.secondaryOption.enabled = !self.powerBusy && [v[@"enabled"] boolValue];
         }
         reply(@{@"ok" : @YES}, nil);
         return;
@@ -567,6 +677,10 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
         reply(nil, LDText(@"预览为只读模式", @"Previews are read-only"));
         return;
     }
+    if ([@[ @"disconnect", @"disconnectMain", @"reconnect" ] containsObject:op]) {
+        [self runPower:v fromMenu:fromMenu reply:reply];
+        return;
+    }
     if (fromMenu) {
         if ([op isEqual:@"navigate"]) {
             reply(@{@"ok" : @YES}, nil);
@@ -580,7 +694,7 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
                 [NSApp terminate:nil];
             return;
         }
-        if ([@[ @"hardware", @"awake", @"hotkeys", @"main", @"disconnect", @"reconnect", @"sync",
+        if ([@[ @"hardware", @"awake", @"hotkeys", @"main", @"sync",
                  @"arrange", @"mirror" ]
                 containsObject:op])
             self.menuChanged = YES;
@@ -639,6 +753,13 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
     dispatch_async(self.queue, ^{
         NSString *result = callEngine(payload);
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.recoveryTarget && [op isEqual:@"list"] && !self.powerBusy) {
+                for (NSDictionary *screen in engineReply(result)[@"data"][@"displays"])
+                    if ([screen[@"uuid"] isEqual:self.recoveryTarget[@"uuid"]]) {
+                        [self dismissRecovery:nil];
+                        break;
+                    }
+            }
             if ([op isEqual:@"select"] && [v[@"label"] isKindOfClass:NSString.class]) {
                 self.selected.title = [LDText(@"当前 · ", @"Selected · ") stringByAppendingString:v[@"label"]];
             }

@@ -439,14 +439,13 @@ fn translated_origins(views: &[Display], id: u32) -> Result<Vec<(u32, i32, i32)>
         .collect()
 }
 
-fn same_screen(expected: &Display, id: u32, uuid: &str) -> bool {
+fn reliable_uuid(uuid: &str) -> bool {
     // A fallback cg-<number> cannot detect a new screen reusing this slot.
-    id != 0
-        && expected.id == id
-        && !uuid.is_empty()
-        && !uuid.starts_with("cg-")
-        && uuid != "00000000-0000-0000-0000-000000000000"
-        && expected.uuid == uuid
+    !uuid.is_empty() && !uuid.starts_with("cg-") && uuid != "00000000-0000-0000-0000-000000000000"
+}
+
+fn same_screen(expected: &Display, id: u32, uuid: &str) -> bool {
+    id != 0 && expected.id == id && reliable_uuid(uuid) && expected.uuid == uuid
 }
 
 fn same_geometry(a: &Display, b: &Display) -> bool {
@@ -488,11 +487,15 @@ fn stage_origins(
 }
 
 pub fn set_main(d: &Display) -> Result<(), String> {
+    set_main_from(&list()?, d, || {})
+}
+
+// Use the same snapshot that identified both participants in a handoff.
+fn set_main_from(views: &[Display], d: &Display, submitting: impl FnOnce()) -> Result<(), String> {
     extern "C" {
         fn CGMainDisplayID() -> u32;
     }
-    let views = list()?;
-    let current = independent(&views, d.id)?;
+    let current = independent(views, d.id)?;
     if !same_geometry(d, current) {
         return Err(tr(
             "目标显示器或排列已变化，请重新选择主屏",
@@ -503,9 +506,13 @@ pub fn set_main(d: &Display) -> Result<(), String> {
     if current.main {
         return Ok(());
     }
-    let origins = translated_origins(&views, d.id)?;
+    let origins = translated_origins(views, d.id)?;
     configure(Scope::Session, |config| {
-        stage_origins(config, &views, &origins)
+        stage_origins(config, views, &origins)?;
+        // A stale layout cancels the transaction. Callers must not undo a
+        // primary change made by a different app before our commit.
+        submitting();
+        Ok(())
     })?;
 
     // WindowServer may publish the new primary after the commit returns.

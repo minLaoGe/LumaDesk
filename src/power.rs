@@ -156,6 +156,17 @@ impl Api {
     fn eligible(&self, id: u32) -> bool {
         unsafe { drawable(id) && CGDisplayIsInMirrorSet(id) == 0 && self.physical(id) }
     }
+    fn slot_uuid(&self, id: u32) -> Option<String> {
+        unsafe {
+            let dict = Owned::new((self.info)(id))?;
+            let key = Owned::new(CFStringCreateWithCString(
+                null(),
+                b"kCGDisplayUUID\0".as_ptr().cast(),
+                0x0800_0100,
+            ))?;
+            cf_text(CFDictionaryGetValue(dict.0, key.0)).filter(|uuid| reliable_uuid(uuid))
+        }
+    }
     fn change(
         &self,
         id: u32,
@@ -197,16 +208,26 @@ impl Tag {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Saved {
+struct Monitor {
     id: u32,
     uuid: String,
-    name: String,
     tag: Tag,
 }
 
-impl Saved {
-    fn row(&self) -> Value {
-        json!({"id":self.id,"uuid":self.uuid,"name":self.name,"builtin":self.tag.builtin})
+impl Monitor {
+    fn capture(d: &Display) -> Self {
+        Self {
+            id: d.id,
+            uuid: d.uuid.clone(),
+            tag: Tag::read(d.id),
+        }
+    }
+    fn active_as(&self, api: &Api, main: bool) -> bool {
+        reliable_uuid(&self.uuid)
+            && api.eligible(self.id)
+            && Tag::read(self.id) == self.tag
+            && identity(self.id, self.tag.builtin).0 == self.uuid
+            && unsafe { CGDisplayIsMain(self.id) == u32::from(main) }
     }
     // On Apple Silicon an offline display often loses its public UUID.
     // Re-resolve the hardware every time, never blindly reuse a stale CG ID.
@@ -237,14 +258,51 @@ impl Saved {
             _ => Err(tr("无法唯一识别原副屏，请检查连接后重试", "Could not identify the original secondary display unambiguously. Check the connection and try again.").into()),
         }
     }
+    // Some offline slots lose their vendor, product or serial. Only a unique
+    // non-placeholder UUID can fill in missing fields, never override them.
+    fn locate_by_uuid(
+        &self,
+        slots: &[(u32, Tag)],
+        uuid: impl Fn(u32) -> Option<String>,
+    ) -> Option<u32> {
+        if self.tag.builtin || !reliable_uuid(&self.uuid) {
+            return None;
+        }
+        let mut matches = slots
+            .iter()
+            .filter(|(id, _)| uuid(*id).is_some_and(|u| u.eq_ignore_ascii_case(&self.uuid)));
+        let &(id, t) = matches.next()?;
+        (matches.next().is_none()
+            && !t.builtin
+            && (t.vendor == 0 || t.model == 0 || t.serial == 0)
+            && (t.vendor == 0 || t.vendor == self.tag.vendor)
+            && (t.model == 0 || t.model == self.tag.model)
+            && (t.serial == 0 || self.tag.serial == 0 || t.serial == self.tag.serial))
+            .then_some(id)
+    }
     fn resolve(&self, api: &Api) -> Result<u32, String> {
         let slots = api
             .slots()?
             .into_iter()
             .map(|id| (id, Tag::read(id)))
             .collect::<Vec<_>>();
-        let id = self.locate(&slots)?;
-        if unsafe { CGDisplayIsOnline(id) == 1 } && identity(id, self.tag.builtin).0 != self.uuid {
+        let slot_uuid = |id| api.slot_uuid(id);
+        let id = match self.locate(&slots) {
+            Ok(id) => id,
+            Err(e) => self
+                .locate_by_uuid(&slots, slot_uuid)
+                .filter(|id| unsafe { CGDisplayIsOnline(*id) == 0 })
+                .ok_or(e)?,
+        };
+        let matches = if unsafe { CGDisplayIsOnline(id) == 1 } {
+            identity(id, self.tag.builtin).0 == self.uuid
+        } else if let Some(uuid) = slot_uuid(id) {
+            uuid.eq_ignore_ascii_case(&self.uuid)
+        } else {
+            // If the private UUID is missing too, require an intact hardware tag.
+            Tag::read(id) == self.tag || (self.tag.builtin && Tag::read(id).builtin)
+        };
+        if !matches {
             return Err(tr(
                 "原副屏的设备标识已改变，请重新检测",
                 "The secondary display's hardware ID has changed. Scan for displays again.",
@@ -253,11 +311,50 @@ impl Saved {
         }
         Ok(id)
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    target: Monitor,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement: Option<Monitor>,
+}
+
+impl Saved {
+    fn row(&self) -> Value {
+        json!({"id":self.target.id,"uuid":self.target.uuid,"name":self.name,"builtin":self.target.tag.builtin})
+    }
+    fn capture(d: &Display) -> Self {
+        Self {
+            target: Monitor::capture(d),
+            name: d.name.clone(),
+            replacement: None,
+        }
+    }
+    // A reconnect or a failed handoff may undo a role change. Never
+    // overrule another selected primary, or infer intent from a legacy entry.
+    fn restore_role(&self, api: &Api, owned: &HashSet<u32>) -> Result<(), String> {
+        let Some(main) = &self.replacement else { return Ok(()) };
+        if !main.active_as(api, true) || self.status() != Panel::Ready {
+            return Ok(());
+        }
+        let views = list()?;
+        let mut original = self.target.clone();
+        // Re-enabling a monitor can assign it a different CGDirectDisplayID.
+        // Rebind by UUID, then verify the tag and uniqueness in the fresh list.
+        original.id = self.target.resolve(api)?;
+        let promote = verify_pair(&views, main, &original, owned, |id| {
+            api.eligible(id).then(|| Tag::read(id))
+        })?;
+        set_main_from(&views, promote, || {})
+    }
     fn status(&self) -> Panel {
         let Ok(ids) = online_ids() else { return Panel::Unknown };
         for id in ids {
             let builtin = unsafe { CGDisplayIsBuiltin(id) == 1 };
-            if builtin == self.tag.builtin && identity(id, builtin).0 == self.uuid {
+            if builtin == self.target.tag.builtin && identity(id, builtin).0 == self.target.uuid {
                 return if drawable(id) {
                     Panel::Ready
                 } else {
@@ -277,13 +374,13 @@ impl Saved {
             if self.status() == Panel::Ready {
                 return Ok(());
             }
-            let result = self.resolve(api).and_then(|id| {
+            let result = self.target.resolve(api).and_then(|id| {
                 // Online during a mode negotiation is not yet a usable desktop.
                 if unsafe { CGDisplayIsOnline(id) == 1 } {
                     return Ok(());
                 }
                 api.change(id, true, || {
-                    if self.resolve(api)? != id {
+                    if self.target.resolve(api)? != id {
                         return Err(
                             tr("显示器连接已变更", "The display connection has changed").into()
                         );
@@ -397,7 +494,7 @@ fn allowed(
     if d.mirror.is_some() || screens.iter().any(|x| x.mirror == Some(d.id)) {
         return Err(tr("请先解除镜像", "Stop mirroring first").into());
     }
-    if !usable(d.id) || d.uuid.starts_with("cg-") {
+    if !usable(d.id) || !reliable_uuid(&d.uuid) {
         return Err(tr(
             "副屏未唤醒或无法确认其物理连接",
             "The secondary display is asleep or its physical connection could not be verified",
@@ -417,6 +514,41 @@ fn allowed(
             )
             .into(),
         )
+}
+
+// Only operate on one unambiguous, independent pair. The same check applies
+// in both directions, including after the old main has become a secondary.
+fn verify_pair<'a>(
+    screens: &'a [Display],
+    main: &Monitor,
+    secondary: &Monitor,
+    owned: &HashSet<u32>,
+    probe: impl Fn(u32) -> Option<Tag>,
+) -> Result<&'a Display, String> {
+    let changed = tr(
+        "主屏或替代屏已变化，请刷新后重试",
+        "The main or replacement display has changed. Refresh and try again.",
+    );
+    if screens.iter().filter(|d| d.main).count() != 1 || main.id == secondary.id {
+        return Err(changed.into());
+    }
+    for expected in [main, secondary] {
+        let d = find(screens, expected.id)?;
+        if !same_screen(d, expected.id, &expected.uuid)
+            || d.main != (expected.id == main.id)
+            || d.builtin != expected.tag.builtin
+            || screens.iter().filter(|s| s.uuid == d.uuid).count() != 1
+            || screens.iter().any(|s| s.mirror == Some(d.id))
+        {
+            return Err(changed.into());
+        }
+    }
+    let physical = |id| {
+        let expected = if id == main.id { main } else { secondary };
+        id == expected.id && probe(id) == Some(expected.tag)
+    };
+    allowed(screens, secondary.id, owned, physical)?;
+    find(screens, secondary.id)
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -545,24 +677,111 @@ impl Power {
         Ok(())
     }
     pub fn disconnect(&mut self, d: &Display, owned: &HashSet<u32>) -> Result<(), String> {
+        self.disconnect_secondary(&Saved::capture(d), owned, || Ok(()))
+    }
+    pub fn disconnect_main(
+        &mut self,
+        d: &Display,
+        replacement: &Display,
+        owned: &HashSet<u32>,
+        prepare: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.session.is_empty() || self.session != session()? {
+            return Err(tr(
+                "当前会话的恢复功能尚未就绪",
+                "Display recovery is not ready for this login session",
+            )
+            .into());
+        }
+        let api = Api::get()?;
+        let mut saved = Saved::capture(d);
+        let next = Monitor::capture(replacement);
+        let views = list()?;
+        let promote = verify_pair(&views, &saved.target, &next, owned, |id| {
+            api.eligible(id).then(|| Tag::read(id))
+        })?;
+        if !same_geometry(d, find(&views, d.id)?)
+            || !same_geometry(replacement, promote)
+            || saved.target.resolve(api)? != d.id
+        {
+            return Err(tr(
+                "原主屏已变化，未关闭显示器",
+                "The original main display changed. No display was disconnected.",
+            )
+            .into());
+        }
+        saved.replacement = Some(next.clone());
+        let mut submitted = false;
+        let result = set_main_from(&views, promote, || submitted = true).and_then(|()| {
+            let status = || {
+                if next.active_as(api, true) && saved.target.active_as(api, false) {
+                    Panel::Ready
+                } else {
+                    Panel::Starting
+                }
+            };
+            if !wait_for_panel(15, status, || std::thread::sleep(POLL)) {
+                return Err(tr(
+                    "未能确认替代屏已稳定接管主屏，未关闭显示器",
+                    "The new main display was not stable. No display was disconnected.",
+                )
+                .into());
+            }
+            self.disconnect_secondary(&saved, owned, prepare)
+        });
+        if let Err(reason) = result {
+            if !submitted {
+                return Err(reason);
+            }
+            // A failed Quartz commit may still have changed the primary.
+            saved.restore_role(api, owned).map_err(|rollback| {
+                tr_format!(
+                    "{reason}。未能恢复原主屏，{rollback}",
+                    "{reason} Could not restore the original main display ({rollback})"
+                )
+            })?;
+            return Err(reason);
+        }
+        Ok(())
+    }
+    fn disconnect_secondary(
+        &mut self,
+        saved: &Saved,
+        owned: &HashSet<u32>,
+        prepare: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let api = Api::get()?;
         self.prune()?;
         let screens = list()?;
-        let main = allowed(&screens, d.id, owned, |i| api.eligible(i))?;
-        let parent = Tag::read(main);
-        let saved = Saved {
-            id: d.id,
-            uuid: d.uuid.clone(),
-            name: d.name.clone(),
-            tag: Tag::read(d.id),
+        let d = &saved.target;
+        let main = if let Some(next) = &saved.replacement {
+            verify_pair(&screens, next, d, owned, |id| {
+                api.eligible(id).then(|| Tag::read(id))
+            })?;
+            next.id
+        } else {
+            allowed(&screens, d.id, owned, |i| api.eligible(i))?
         };
-        if saved.resolve(api)? != d.id || saved.status() != Panel::Ready {
+        let parent = Tag::read(main);
+        let main_ok = || {
+            if let Some(next) = &saved.replacement {
+                next.active_as(api, true)
+            } else {
+                api.eligible(main) && Tag::read(main) == parent
+            }
+        };
+        if d.resolve(api)? != d.id
+            || !d.active_as(api, false)
+            || !main_ok()
+            || saved.status() != Panel::Ready
+        {
             return Err(tr(
                 "副屏标识已变化，请重新检测",
                 "The secondary display ID has changed. Scan for displays again.",
             )
             .into());
         }
+        prepare()?;
         self.saved.push(saved.clone());
         if let Err(e) = self.persist() {
             self.saved.pop();
@@ -570,13 +789,11 @@ impl Power {
         }
         let mut checked = false;
         let result = api.change(d.id, false, || {
-            if !api.eligible(main)
-                || unsafe { CGDisplayIsMain(main) != 1 || CGDisplayIsMain(d.id) != 0 }
-                || Tag::read(main) != parent
-                || !api.eligible(d.id)
-                || saved.resolve(api)? != d.id
-                || Tag::read(d.id) != saved.tag
+            if !main_ok()
+                || d.resolve(api)? != d.id
+                || !d.active_as(api, false)
                 || saved.status() != Panel::Ready
+                || unsafe { CGDisplayIsMain(main) != 1 || CGDisplayIsMain(d.id) != 0 }
             {
                 return Err(tr(
                     "屏幕状态已变化，未关闭副屏",
@@ -594,15 +811,7 @@ impl Power {
         }
         // The WindowServer may change the layout even on a commit error.
         // Keep the recovery record until the target is positively back online.
-        match check_disconnect(
-            || {
-                (
-                    api.eligible(main) && Tag::read(main) == parent,
-                    saved.status(),
-                )
-            },
-            || std::thread::sleep(POLL),
-        ) {
+        match check_disconnect(|| (main_ok(), saved.status()), || std::thread::sleep(POLL)) {
             Disconnect::Confirmed => Ok(()),
             Disconnect::LostMain => {
                 saved.restore(api)?;
@@ -620,19 +829,37 @@ impl Power {
             }
         }
     }
-    pub fn reconnect(&mut self, id: u32, uuid: &str) -> Result<(), String> {
+    pub fn reconnect(&mut self, id: u32, uuid: &str, owned: &HashSet<u32>) -> Result<(), String> {
         let saved = self
             .saved
             .iter()
-            .find(|s| s.id == id && s.uuid == uuid)
+            .find(|s| s.target.id == id && s.target.uuid == uuid)
             .ok_or(tr(
                 "没有对应的副屏恢复记录",
                 "No matching secondary display recovery record",
             ))?;
-        saved.restore(Api::get()?)?;
-        self.prune()
+        let result = Self::restore_saved(saved, Api::get()?, owned);
+        self.prune()?;
+        result
     }
-    pub fn restore_all(&mut self) -> Result<(), String> {
+    fn restore_saved(saved: &Saved, api: &Api, owned: &HashSet<u32>) -> Result<(), String> {
+        let restore_role = saved
+            .replacement
+            .as_ref()
+            .is_some_and(|m| m.active_as(api, true) && saved.status() == Panel::Absent);
+        saved.restore(api)?;
+        if restore_role {
+            saved.restore_role(api, owned).map_err(|reason| {
+                tr_format!(
+                    "显示器已重新连接，但未能恢复为主屏，{reason}",
+                    "The display reconnected but could not be made the main display ({reason})"
+                )
+            })
+        } else {
+            Ok(())
+        }
+    }
+    pub fn restore_all(&mut self, owned: &HashSet<u32>) -> Result<(), String> {
         if self.saved.is_empty() {
             return Ok(());
         }
@@ -640,7 +867,8 @@ impl Power {
         let errors = self
             .saved
             .iter()
-            .filter_map(|s| s.restore(api).err())
+            .rev()
+            .filter_map(|s| Self::restore_saved(s, api, owned).err())
             .collect::<Vec<_>>();
         self.prune()?;
         if !errors.is_empty() {
@@ -662,7 +890,7 @@ impl Power {
                 && (drawable(id) || unsafe { CGDisplayIsAsleep(id) == 1 })
         });
         if !connected {
-            self.restore_all()?;
+            self.restore_all(owned)?;
         }
         Ok(())
     }
@@ -733,10 +961,9 @@ mod tests {
             serial: 30,
             builtin: false,
         };
-        let old = Saved {
+        let old = Monitor {
             id: 2,
             uuid: "uuid2".into(),
-            name: "Panel".into(),
             tag,
         };
         assert!(old.locate(&[]).is_err());
@@ -754,26 +981,128 @@ mod tests {
                 }
             )])
             .is_err());
-        assert!(old.row().get("tag").is_none());
+        let missing = Tag {
+            vendor: 0,
+            model: 0,
+            serial: 0,
+            builtin: false,
+        };
+        let known = |_| Some(old.uuid.clone());
+        assert_eq!(old.locate_by_uuid(&[(2, missing)], |_| None), None);
+        assert_eq!(old.locate_by_uuid(&[(9, missing)], known), Some(9));
+        assert_eq!(
+            old.locate_by_uuid(&[(2, missing), (9, missing)], known),
+            None
+        );
+        assert_eq!(
+            old.locate_by_uuid(
+                &[(
+                    2,
+                    Tag {
+                        serial: 40,
+                        ..missing
+                    }
+                )],
+                known
+            ),
+            None
+        );
+        assert_eq!(
+            old.locate_by_uuid(&[(2, missing)], |_| Some("other".into())),
+            None
+        );
+    }
+
+    fn monitor(id: u32) -> Monitor {
+        Monitor {
+            id,
+            uuid: format!("device-{id}"),
+            tag: Tag {
+                vendor: 10,
+                model: id,
+                serial: id,
+                builtin: id == 1,
+            },
+        }
+    }
+
+    #[test]
+    fn handoff_requires_two_unique_independent_physical_displays_in_the_expected_roles() {
+        let mut screens = vec![sample(2, true), sample(1, false), sample(3, false)];
+        let none = HashSet::new();
+        let probe = |id| Some(monitor(id).tag);
+        let main = monitor(2);
+        let other = monitor(1);
+        let initial = |v: &[Display]| verify_pair(v, &main, &other, &none, probe).is_ok();
+        let swapped = |v: &[Display]| verify_pair(v, &other, &main, &none, probe).is_ok();
+        assert!(initial(&screens));
+        assert!(!swapped(&screens));
+        assert!(!initial(&screens[..1]));
+        assert!(verify_pair(&screens, &main, &main, &none, probe).is_err());
+        for i in 0..2 {
+            let id = screens[i].id;
+            assert!(verify_pair(&screens, &main, &other, &HashSet::from([id]), probe).is_err());
+            assert!(verify_pair(&screens, &main, &other, &none, |n| if n == id {
+                None
+            } else {
+                probe(n)
+            })
+            .is_err());
+            assert!(
+                verify_pair(&screens, &main, &other, &none, |n| probe(if n == id {
+                    42
+                } else {
+                    n
+                }))
+                .is_err()
+            );
+            screens[2].mirror = Some(id);
+            assert!(!initial(&screens));
+            screens[2].mirror = None;
+            screens[2].uuid = screens[i].uuid.clone();
+            assert!(!initial(&screens));
+            screens[2].uuid = monitor(3).uuid;
+            screens[i].uuid = "another".into();
+            assert!(!initial(&screens));
+            screens[i].uuid = monitor(id).uuid;
+        }
+        screens[1].main = true;
+        assert!(!initial(&screens));
+        screens[0].main = false;
+        assert!(!initial(&screens));
+        assert!(swapped(&screens));
+        screens[1].main = false;
+        screens[2].main = true;
+        assert!(!swapped(&screens));
+    }
+
+    #[test]
+    fn only_explicit_handoffs_record_a_replacement_and_rows_stay_compatible() {
+        let old = json!({"id":2,"uuid":"device-2","tag":monitor(2).tag,"name":"panel"});
+        let mut saved: Saved = serde_json::from_value(old.clone()).unwrap();
+        assert!(saved.replacement.is_none());
+        assert_eq!(json!(saved), old);
+        saved.replacement = Some(monitor(1));
+        let recovered: Saved = serde_json::from_value(json!(saved)).unwrap();
+        assert_eq!(recovered.replacement.as_ref().unwrap().uuid, "device-1");
+        assert_eq!(
+            recovered.row(),
+            json!({"id":2,"uuid":"device-2","name":"panel","builtin":false})
+        );
     }
 
     #[test]
     fn reconnect_needs_an_explicit_matching_recovery_record() {
         let mut p = Power::default();
-        assert!(p.reconnect(1, "untracked").is_err());
+        let none = HashSet::new();
+        assert!(p.reconnect(1, "untracked", &none).is_err());
         p.saved.push(Saved {
-            id: 1,
-            uuid: "stored".into(),
+            target: monitor(1),
             name: "panel".into(),
-            tag: Tag {
-                vendor: 1,
-                model: 2,
-                serial: 3,
-                builtin: false,
-            },
+            replacement: None,
         });
-        assert!(p.reconnect(1, "different").is_err());
-        assert!(p.reconnect(9, "stored").is_err());
+        assert!(p.reconnect(1, "different", &none).is_err());
+        assert!(p.reconnect(9, "device-1", &none).is_err());
         assert_eq!(p.saved.len(), 1);
     }
 
@@ -836,13 +1165,8 @@ mod tests {
             if allowed(&screens, d.id, &owned, |i| api.eligible(i)).is_err() {
                 continue;
             }
-            let target = Saved {
-                id: d.id,
-                uuid: d.uuid.clone(),
-                name: d.name.clone(),
-                tag: Tag::read(d.id),
-            };
-            assert_eq!(target.resolve(api), Ok(d.id));
+            let target = Saved::capture(d);
+            assert_eq!(target.target.resolve(api), Ok(d.id));
             assert_eq!(target.status(), Panel::Ready);
             for on in [false, true] {
                 let mut config = null_mut();

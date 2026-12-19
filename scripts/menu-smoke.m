@@ -7,12 +7,43 @@
  Uses a temporary status item and a real WKWebView. No Rust engine or screen capture.
  */
 #import "../native/shell.m"
+#include <stdatomic.h>
 static BOOL engineEnglish;
 static NSString *testDomain;
 void ld_set_english(int english) { engineEnglish = english; }
 
+// ld_request runs on the shell's serial queue. The AppKit probes run on the main queue.
+// Each accepted write advances the fixture to the next display configuration.
+static _Atomic unsigned powerWrites;
+static _Atomic bool confirmedMainOff;
+
+static void applyPowerRequest(NSDictionary *request) {
+    NSArray *expected = @[
+        @{@"op" : @"disconnect", @"id" : @1, @"uuid" : @"sample-1"},
+        @{@"op" : @"reconnect", @"id" : @1, @"uuid" : @"sample-1"},
+        @{
+            @"op" : @"disconnectMain",
+            @"id" : @2,
+            @"uuid" : @"sample-2",
+            @"replacementId" : @1,
+            @"replacementUuid" : @"sample-1"
+        },
+        @{@"op" : @"reconnect", @"id" : @2, @"uuid" : @"sample-2"}
+    ];
+    unsigned step = atomic_load(&powerWrites);
+    if (step >= expected.count || ![request isEqualToDictionary:expected[step]] ||
+        (step == 2 && !atomic_load(&confirmedMainOff))) {
+        fprintf(stderr, "Unexpected or premature display request at step %u: %s\n", step,
+                request.description.UTF8String);
+        exit(2);
+    }
+    atomic_store(&powerWrites, step + 1);
+}
+
 static NSDictionary *screenFixture(unsigned n, BOOL builtin) {
     unsigned w = builtin ? 1728 : 1920, h = builtin ? 1117 : 1080;
+    BOOL handedOff = atomic_load(&powerWrites) == 3;
+    BOOL main = handedOff ? builtin : !builtin;
     NSDictionary *mode = @{
         @"id" : @(10 * n),
         @"w" : @(w),
@@ -27,16 +58,16 @@ static NSDictionary *screenFixture(unsigned n, BOOL builtin) {
         @"uuid" : [NSString stringWithFormat:@"sample-%u", n],
         @"name" : builtin ? @"Color LCD" : @"LU28R55",
         @"builtin" : @(builtin),
-        @"main" : @(!builtin),
+        @"main" : @(main),
         @"current" : mode,
         @"modes" : @[ mode ],
-        @"x" : builtin ? @1920 : @0,
+        @"x" : builtin && !handedOff ? @1920 : @0,
         @"y" : @0,
         @"w" : @(w),
         @"h" : @(h),
         @"mirror" : NSNull.null,
         @"virtual" : @NO,
-        @"offReason" : NSNull.null,
+        @"offReason" : main ? LDText(@"主屏不能关闭", @"The main display cannot be turned off") : NSNull.null,
         @"tone" : @{@"dim" : @100, @"kelvin" : @6500, @"rgb" : @[ @100, @100, @100 ]}
     };
 }
@@ -47,14 +78,29 @@ char *ld_request(const char *input) {
         NSString *op = p[@"op"];
         id data = NSNull.null;
         if ([op isEqual:@"list"]) {
+            unsigned step = atomic_load(&powerWrites);
+            unsigned offline = step == 1 ? 1 : step == 3 ? 2 : 0;
+            NSMutableArray *displays = [NSMutableArray array];
+            NSMutableArray *suspended = [NSMutableArray array];
+            for (unsigned n = 1; n <= 2; ++n) {
+                NSDictionary *screen = screenFixture(n, n == 1);
+                if (n == offline)
+                    [suspended addObject:[screen dictionaryWithValuesForKeys:@[ @"id", @"uuid", @"name", @"builtin" ]]];
+                else
+                    [displays addObject:screen];
+            }
             data = @{
-                @"displays" : @[ screenFixture(1, YES), screenFixture(2, NO) ],
-                @"suspended" : @[],
+                @"displays" : displays,
+                @"suspended" : suspended,
                 @"sync" : @NO,
                 @"warning" : NSNull.null,
                 @"trial" : @{@"remaining" : NSNull.null, @"notice" : NSNull.null},
                 @"library" : @{@"presets" : @{}, @"favorites" : @{}}
             };
+        } else if ([@[ @"disconnect", @"disconnectMain", @"reconnect" ] containsObject:op]) {
+            applyPowerRequest(p);
+            if ([op isEqual:@"disconnectMain"])
+                data = @{@"name" : @"LU28R55", @"builtin" : @NO};
         } else if ([op isEqual:@"inspect"]) {
             data = [p[@"id"] isEqual:@1]
                        ? @{@"brightness" : @62,
@@ -84,7 +130,12 @@ void ld_free(char *s) { free(s); }
 void ld_pip(void) { abort(); }
 
 static Desk *desk;
-static enum { Launch, Open, Closed, Reopen, Collapse, Expand, Expanded, Settings, Routed, CheckEnglish, EnglishMenu, CheckChinese, Done } phase;
+static enum {
+    Launch, Open, Closed, Reopen, Collapse, Expand, Expanded,
+    DisableBuiltin, RestoreBuiltin, RequestMainOff, WaitForConfirmation, ConfirmMainOff,
+    RestoreExternal, CheckRestored,
+    Settings, Routed, CheckEnglish, EnglishMenu, CheckChinese, Done
+} phase;
 static CGFloat collapsed;
 static NSInteger stable;
 
@@ -114,7 +165,26 @@ static void chooseLanguage(NSString *choice) {
     }];
 }
 
+// Wait for the correct online/offline row, main badge and enabled switch before clicking once.
+static NSString *clickPower(unsigned display, BOOL online, unsigned mainDisplay) {
+    return [NSString stringWithFormat:
+        @"(()=>{const b=document.querySelector('[data-%@=\"%u\"] [data-a=%@]');"
+         "if(!b?.offsetWidth||b.disabled||b.getAttribute('aria-disabled')==='true'||"
+         "b.getAttribute('aria-checked')!=='%@')return false;"
+         "if(document.querySelectorAll('[data-screen]').length!==%u||"
+         "document.querySelectorAll('[data-saved]').length!==%u||"
+         "!document.querySelector('[data-screen=\"%u\"] .label strong'))return false;"
+         "b.click();return true})()",
+        online ? @"screen" : @"saved", display, online ? @"power" : @"reconnect",
+        online ? @"true" : @"false", online ? 2u : 1u, online ? 0u : 1u, mainDisplay];
+}
+
 static void poll(void) {
+    if (phase == CheckRestored && !desk.popover.shown && !desk.recoveryPanel && atomic_load(&powerWrites) == 4) {
+        [desk.item.button performClick:nil];
+        later();
+        return;
+    }
     if (phase == Closed) {
         if (!desk.popover.shown) {
             phase = Reopen;
@@ -123,6 +193,8 @@ static void poll(void) {
         later();
         return;
     }
+    if (phase >= DisableBuiltin && phase <= CheckRestored && desk.window.visible)
+        fail(@"Display switching opened the hidden main window");
     BOOL main = phase == Launch || phase == Routed || phase == CheckEnglish || phase == CheckChinese;
     WKWebView *web = main ? desk.web : desk.menuWeb;
     if (!web || web.loading || (!main && !desk.popover.shown)) {
@@ -148,6 +220,49 @@ static void poll(void) {
         break;
     case Expanded:
         js = @"!!document.querySelector('[data-screen=\"1\"] input[data-key=brightness]')?.offsetWidth";
+        break;
+    case DisableBuiltin:
+        js = clickPower(1, YES, 2);
+        break;
+    case RestoreBuiltin:
+        js = clickPower(1, NO, 2);
+        break;
+    case RequestMainOff:
+        js = clickPower(2, YES, 2);
+        break;
+    case WaitForConfirmation:
+        js = @"!!document.querySelector('[data-a=confirm-off]:enabled')?.offsetWidth && "
+              "!!document.querySelector('[data-screen=\"2\"] .label strong') && "
+              "document.querySelectorAll('[data-screen]').length===2";
+        break;
+    case ConfirmMainOff:
+        if (atomic_load(&powerWrites) != 2)
+            fail(@"Main display was disabled before confirmation");
+        atomic_store(&confirmedMainOff, true);
+        js = @"(()=>{const b=document.querySelector('[data-a=confirm-off]:enabled');"
+              "if(!b?.offsetWidth)return false;b.click();return true})()";
+        break;
+    case RestoreExternal:
+        if (!desk.recoveryPanel.visible || !desk.restoreButton.enabled ||
+            ![desk.restoreButton.toolTip isEqual:@"LU28R55"] ||
+            ![desk.recoveryTarget[@"uuid"] isEqual:@"sample-2"]) {
+            later();
+            return;
+        }
+        if ([NSProcessInfo.processInfo.arguments containsObject:@"--recovery"]) {
+            [desk.popover performClose:nil];
+            phase = CheckRestored;
+            [desk.restoreButton performClick:nil];
+            later();
+            return;
+        }
+        js = clickPower(2, NO, 1);
+        break;
+    case CheckRestored:
+        js = @"document.querySelectorAll('[data-screen] [data-a=power][aria-checked=true]').length===2 && "
+              "!!document.querySelector('[data-screen=\"2\"] .label strong') && "
+              "!document.querySelector('[data-screen=\"1\"] .label strong,[data-saved],[data-a=confirm-off]') && "
+              "!!document.querySelector('[data-screen=\"1\"] [data-a=power]:enabled')";
         break;
     case Settings:
         js = @"(()=>{const b=document.querySelector('[data-a=settings]');"
@@ -222,8 +337,32 @@ static void poll(void) {
                       fabs(web.bounds.size.height - size.height) <= 1) {
                       printf("Popover %.0f pt, height %.0f -> %.0f pt\n", size.width, collapsed,
                              size.height);
-                      phase = Settings;
+                      phase = DisableBuiltin;
                   }
+                  break;
+              case DisableBuiltin:
+                  phase = RestoreBuiltin;
+                  break;
+              case RestoreBuiltin:
+                  phase = RequestMainOff;
+                  break;
+              case RequestMainOff:
+                  phase = WaitForConfirmation;
+                  break;
+              case WaitForConfirmation:
+                  phase = ConfirmMainOff;
+                  break;
+              case ConfirmMainOff:
+                  phase = RestoreExternal;
+                  break;
+              case RestoreExternal:
+                  phase = CheckRestored;
+                  break;
+              case CheckRestored:
+                  if (atomic_load(&powerWrites) != 4 || desk.window.visible || desk.recoveryPanel)
+                      fail(@"Missing display operation or unexpected main window");
+                  puts("Hidden window: secondary off/on, confirmed main handoff and restoration passed.");
+                  phase = Settings;
                   break;
               case Settings:
                   phase = Routed;

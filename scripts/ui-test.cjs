@@ -351,7 +351,7 @@ async function run(browser, languages = false) {
   const swap = el('.roles [data-a=swap-roles]');
   const writesToScreens = () => count('disconnect') + count('reconnect');
   const rescan = () => page.evaluate(() => window.rescan());
-  const viaMenu = () => page.evaluate(() => window.manageSecondary());
+  const viaMenu = () => page.evaluate((expected) => window.manageSecondary(expected), last('secondaryMenu'));
   const openFromMenu = (request) => page.evaluate((p) => window.openFromMenu(p), request);
   const holdReply = async (op, whilePending) => {
     let release;
@@ -1063,8 +1063,12 @@ async function run(browser, languages = false) {
     await expectRoles(mock.internal, extra);
     await expectSwitch(true);
     assert.match(last('secondaryMenu').title, /会议室屏/);
+    const previousCommand = last('secondaryMenu');
     await viaMenu();
     await expectSwitch(false);
+    const beforeReplay = writesToScreens();
+    await page.evaluate((stale) => window.manageSecondary(stale), previousCommand);
+    assert.equal(writesToScreens(), beforeReplay, 'a stale menu must not reverse the power change');
     expectTarget('disconnect', extra);
     await expectRoles(mock.internal, extra, false);
     assert.deepEqual(await options(secondaryPicker), otherIds);
@@ -1072,6 +1076,8 @@ async function run(browser, languages = false) {
     await expectRoles(mock.internal, mock.samsung);
     await expectSwitch(true);
     assert.match(last('secondaryMenu').title, /LU28R55/);
+    await page.evaluate((stale) => window.manageSecondary(stale), previousCommand);
+    assert.equal(writesToScreens(), beforeReplay, 'a stale menu must not toggle a different screen');
     await secondary.click();
     await expectSwitch(false);
     expectTarget('disconnect', mock.samsung);

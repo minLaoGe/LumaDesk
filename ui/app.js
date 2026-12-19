@@ -190,10 +190,11 @@ function syncSecondaryMenu() {
   const title = pick
     ? `${tr('副屏', 'Secondary')} · ${name(pick)}${switching ? ' · ' + label : ''}`
     : tr('副屏 · 未检测到', 'Secondary · None detected');
-  const key = JSON.stringify([title, on, enabled]);
+  const target = pick ? ref(pick) : {};
+  const key = JSON.stringify([title, on, enabled, target]);
   if (key === menuKey) return;
   menuKey = key;
-  cmd('secondaryMenu', { title, on, enabled }).catch((err) => {
+  cmd('secondaryMenu', { title, on, enabled, ...target }).catch((err) => {
     menuKey = '';
     report(err);
   });
@@ -457,7 +458,18 @@ async function changeScreens(op, screen, params = {}) {
     }
   }
 }
-window.manageSecondary = () => switchScreen();
+window.manageSecondary = (expected) => {
+  const { pick, on } = secondaryState();
+  if (expected && (pick?.id !== expected.id || pick?.uuid !== expected.uuid || on !== expected.on)) {
+    toast(tr('显示器状态已更新，请重新选择。', 'The displays changed. Select the display again.'));
+    return window.rescan();
+  }
+  if (dialog.open || layoutDrag) {
+    toast(tr('请先完成当前操作。', 'Finish the current action first.'));
+    return;
+  }
+  return switchScreen();
+};
 function renderSide() {
   side.innerHTML = `<div class="brand"><span class="mark">${icon('screen', 21)}</span>LumaDesk</div>
  <div class="side-title">${tr('显示器', 'Displays')} · ${state.displays.length}<button data-a="refresh" title="${tr('重新检测', 'Rescan')} ⌘R" aria-label="${tr('重新检测', 'Rescan')}" class="square">${icon('refresh', 15)}</button></div>
@@ -744,7 +756,7 @@ function settings() {
  ${setting(tr('外屏音量', 'Monitor volume'), tr('适用于支持音量控制的 DDC/CI 设备', 'For DDC/CI monitors with volume control.'), '<b>⌃ ⌥ → &nbsp; / &nbsp; ⌃ ⌥ ←</b>')}
  ${setting(tr('保持屏幕常亮', 'Keep displays awake'), tr('防止空闲时显示器自动休眠', 'Prevent display sleep while idle.'), toggle('awake', system.awake, tr('保持屏幕常亮', 'Keep displays awake')))}
  ${setting(tr('多屏亮度同步', 'Sync brightness'), tr('调整一台时同步其他实体屏的硬件亮度', 'Match hardware brightness across physical displays.'), toggle('sync', state.sync, tr('多屏亮度同步', 'Sync brightness')))}
- </div><div class="section"><h2>${tr('关于 LumaDesk', 'About LumaDesk')}</h2><span class="sub">0.7.0 · ${tr('Apple 芯片', 'Apple silicon')}</span></div>
+ </div><div class="section"><h2>${tr('关于 LumaDesk', 'About LumaDesk')}</h2><span class="sub">0.7.1 · ${tr('Apple 芯片', 'Apple silicon')}</span></div>
  <div class="card">${setting(tr('本地存储', 'Local storage'), tr('色彩预设与模式收藏仅保存在本机的用户资料库中。', 'Color presets and favorite modes stay in your Library folder on this Mac.'), '')}
  ${setting(tr('硬件兼容性', 'Hardware compatibility'), tr('部分扩展坞或线缆不支持 DDC/CI。避免同时使用多个显示器控制工具。', 'Some docks and cables block DDC/CI. Use one display utility at a time.'), '')}</div></div>`;
 }
@@ -910,6 +922,10 @@ async function refresh(wanted, checkingPower = false) {
   }
 }
 window.rescan = () => refresh().catch(report);
+window.powerChanged = () => {
+  menuKey = '';
+  return window.rescan();
+};
 // Recheck the target after a popover selection. An ID alone can be reused on hotplug.
 window.openFromMenu = async ({ page: dest, id, uuid, mode }) => {
   if (dialog.open || switching || trialTimer) return;

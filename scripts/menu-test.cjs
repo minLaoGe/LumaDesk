@@ -32,6 +32,7 @@ function mockDesk() {
   internal.x = external.w;
   const displays = [internal, external];
   const suspended = [];
+  const restoreMain = new Set();
   const controls = {
     1: { brightness: 62, errors: {} },
     2: { brightness: 73, contrast: 75, volume: 34, mute: 2, input: 17, errors: {} },
@@ -42,10 +43,26 @@ function mockDesk() {
   const calls = [];
   const issues = [];
   const fail = {};
-  const targeted = new Set(['inspect', 'hardware', 'main', 'disconnect', 'reconnect', 'arrange', 'mirror']);
+  const noChange = new Set();
+  const held = new Map();
+  const targeted = new Set([
+    'inspect', 'hardware', 'main', 'disconnect', 'disconnectMain', 'reconnect', 'arrange', 'mirror',
+  ]);
   const native = new Set([
     'size', 'ready', 'settings', 'hotkeys', 'awake', 'navigate', 'quitMenu', 'closeMenu', 'pip',
   ]);
+  function makeMain(d) {
+    const { x, y } = d;
+    for (const s of [...displays, ...suspended]) {
+      s.main = d === s;
+      s.x -= x;
+      s.y -= y;
+    }
+  }
+  function safeSecondary(d) {
+    return d && !d.main && !d.virtual && !d.mirror && !d.offReason &&
+      !displays.some((s) => s.mirror === d.id);
+  }
   function request(p) {
     const { op, id, value } = p;
     calls.push(p);
@@ -55,15 +72,26 @@ function mockDesk() {
       assert.equal(p.uuid, d.uuid, 'stale or incorrect UUID for ' + op);
     }
     if (op === 'disconnect') {
-      assert.ok(!d.main && !d.virtual && !d.mirror && !d.offReason, 'unsafe disconnect');
+      assert.ok(safeSecondary(d), 'unsafe disconnect');
       assert.ok(displays.some((s) => s.main && !s.virtual));
+    }
+    if (op === 'disconnectMain') {
+      assert.equal(trial.remaining, null, 'cannot disable a display during a mode trial');
+      assert.ok(d.main && !d.virtual && !d.mirror && !displays.some((s) => s.mirror === id));
+      const replacement = displays.find((s) => s.id === p.replacementId);
+      assert.ok(safeSecondary(replacement), 'unsafe or missing replacement');
+      assert.equal(p.replacementUuid, replacement.uuid, 'stale replacement UUID');
     }
     if (op === 'main') assert.ok(!d.main && !d.mirror, 'invalid new main screen');
     if (fail[op]) return { ok: false, error: fail[op] };
+    if (noChange.has(op)) return null;
     switch (op) {
       case 'list':
         return {
-          displays,
+          // offReason limits the ordinary secondary switch. A safe main handoff is distinct.
+          displays: displays.map((s) => s.main
+            ? { ...s, offReason: prefs.locale === 'en' ? 'Main display' : '主屏不能直接关闭' }
+            : s),
           suspended: suspended.map(({ id, uuid, name, builtin }) => ({ id, uuid, name, builtin })),
           sync, trial,
           library: { presets: {}, favorites: {} }, warning: null,
@@ -94,15 +122,9 @@ function mockDesk() {
         assert.ok(Number.isInteger(value) && value >= 0 && value <= 100);
         controls[id][p.key] = value;
         return { value, id, name: d.name, errors: [] };
-      case 'main': {
-        const { x, y } = d;
-        for (const s of displays) {
-          s.main = d === s;
-          s.x -= x;
-          s.y -= y;
-        }
+      case 'main':
+        makeMain(d);
         return null;
-      }
       case 'arrange': {
         assert.ok(!d.mirror && Number.isInteger(p.x) && Number.isInteger(p.y));
         const before = displays.map(({ id, uuid, x, y, w, h, main, mirror }) => ({
@@ -133,15 +155,30 @@ function mockDesk() {
       case 'disconnect':
         suspended.push(...displays.splice(displays.indexOf(d), 1));
         return null;
+      case 'disconnectMain':
+        makeMain(displays.find((s) => s.id === p.replacementId));
+        restoreMain.add(d.uuid);
+        suspended.push(...displays.splice(displays.indexOf(d), 1));
+        return null;
       case 'reconnect':
         displays.push(...suspended.splice(suspended.indexOf(d), 1));
+        if (restoreMain.delete(d.uuid)) makeMain(d);
         return null;
       default: throw Error('Unsupported menu operation ' + op);
     }
   }
-  function dispatch(p) {
+  function hold(op) {
+    let release;
+    held.set(op, new Promise((resolve) => { release = resolve; }));
+    return () => {
+      held.delete(op);
+      release();
+    };
+  }
+  async function dispatch(p) {
     try {
       const data = request(p);
+      if (held.has(p.op)) await held.get(p.op);
       const result = data?.ok === false ? data : { ok: true, data };
       return native.has(p.op) ? result : JSON.stringify(result);
     } catch (e) {
@@ -149,7 +186,9 @@ function mockDesk() {
       return { ok: false, error: e.message };
     }
   }
-  return { dispatch, calls, issues, internal, external, controls, prefs, displays, suspended, trial, fail };
+  return {
+    dispatch, hold, calls, issues, internal, external, controls, prefs, displays, suspended, trial, fail, noChange,
+  };
 }
 
 async function run(browser) {
@@ -228,13 +267,84 @@ async function run(browser) {
     if (!(await action(name).isVisible())) await action('more').click();
     await action(name).waitFor();
   };
-  const protectedMain = async (d) => {
+  const confirmArea = page.locator('#power-confirm');
+  const powerCalls = () => calls.filter((p) =>
+    ['main', 'disconnect', 'disconnectMain', 'reconnect'].includes(p.op));
+  const checkMain = async (d, canSwitch) => {
     assert.ok(d.main);
-    assert.ok(await action('power', d).isDisabled());
+    await firstScreen(d);
+    await card(d).locator('strong').waitFor();
+    assert.equal(await action('power', d).isEnabled(), canSwitch);
+    assert.equal(await action('power', d).getAttribute('aria-checked'), 'true');
     assert.ok(!(await action('main', d).isVisible()));
-    const n = count('disconnect');
-    await action('power', d).evaluate((b) => b.click());
-    assert.equal(count('disconnect'), n);
+  };
+  const blockedMain = async (d) => {
+    await checkMain(d, false);
+    const button = action('power', d);
+    const before = powerCalls().length;
+    assert.equal(await button.getAttribute('aria-disabled'), 'true');
+    // Use a real pointer here. Playwright's normal click refuses aria-disabled targets.
+    const reason = await button.getAttribute('title');
+    assert.ok(reason?.trim());
+    await button.click({ force: true });
+    await status(reason);
+    assert.equal(await confirmArea.isVisible(), false);
+    assert.equal(powerCalls().length, before);
+  };
+  const beginMainOff = async (d, replacement) => {
+    const before = powerCalls().length;
+    await checkMain(d, true);
+    await action('power', d).click();
+    await confirmArea.waitFor();
+    assert.equal(await action('power', d).getAttribute('aria-expanded'), 'true');
+    const message = await confirmArea.textContent();
+    for (const screen of [d, replacement]) {
+      const label = await action('expand', screen).getAttribute('title');
+      assert.ok(label && message.includes(label), 'confirmation is missing ' + label);
+    }
+    await action('confirm-off').waitFor();
+    await action('cancel-off').waitFor();
+    await checkWidth();
+    assert.equal(powerCalls().length, before, 'opening confirmation must leave both displays active');
+  };
+  const cancelMainOff = async (escape = false) => {
+    const before = powerCalls().length;
+    const closed = count('closeMenu');
+    if (escape) await page.keyboard.press('Escape');
+    else await action('cancel-off').click();
+    await confirmArea.waitFor({ state: 'hidden' });
+    assert.equal(count('closeMenu'), closed, 'Esc should dismiss confirmation only');
+    assert.equal(await action('power', desk.displays.find((s) => s.main)).getAttribute('aria-expanded'), 'false');
+    assert.equal(powerCalls().length, before);
+  };
+  const mainRoundTrip = async (d, replacement) => {
+    const before = powerCalls().length;
+    const layout = () => desk.displays.map((s) => [s.uuid, s.main, s.x, s.y]).sort();
+    const original = layout();
+    const release = desk.hold('disconnectMain');
+    try {
+      const p = await sent('disconnectMain', () => action('confirm-off').click(), d);
+      assert.deepEqual([p.replacementId, p.replacementUuid], [replacement.id, replacement.uuid]);
+      assert.ok(await action('power', d).isDisabled());
+      assert.ok(await action('power', replacement).isDisabled());
+      await action('power', d).evaluate((b) => b.click());
+      assert.equal(powerCalls().length, before + 1, 'duplicate operation while disconnecting');
+    } finally {
+      release();
+    }
+    await confirmArea.waitFor({ state: 'hidden' });
+    await card(d).waitFor({ state: 'hidden' });
+    await eventually(() => action('reconnect').isEnabled(), 'former main display cannot reconnect');
+    await firstScreen(replacement);
+    await card(replacement).locator('strong').waitFor();
+    assert.equal(await action('reconnect').getAttribute('aria-checked'), 'false');
+    assert.equal(desk.suspended[0].uuid, d.uuid);
+    assert.ok(replacement.main);
+    await sent('reconnect', () => action('reconnect').click(), d);
+    await eventually(() => action('power', d).isEnabled(), 'restored main switch is unavailable');
+    await checkMain(d, true);
+    assert.deepEqual(layout(), original);
+    assert.deepEqual(powerCalls().slice(before).map((p) => p.op), ['disconnectMain', 'reconnect']);
   };
   const checkWidth = async () => {
     const overflow = await page.evaluate(() => {
@@ -293,8 +403,8 @@ async function run(browser) {
     for (const name of ['map', 'awake', 'refresh', 'settings', 'quit']) {
       await action(name).waitFor();
     }
-    await protectedMain(external);
-    assert.equal(count('hardware') + count('disconnect'), 0);
+    await checkMain(external, true);
+    assert.equal(count('hardware') + powerCalls().length, 0);
     await screenshot('light');
     await action('map').click();
     await page.locator('#diagram').waitFor();
@@ -330,7 +440,7 @@ async function run(browser) {
     assert.equal(await action('tools').innerText(), 'Tools');
     assert.equal(await action('awake').innerText(), 'Keep Displays Awake');
     assert.equal(await action('more').getAttribute('aria-label'), 'More Options');
-    assert.match(await action('power', external).getAttribute('title'), /main display/);
+    assert.match(await action('power', external).getAttribute('title'), /main display/i);
     assert.equal(await action('power', internal).getAttribute('aria-label'), 'Turn off Built-in Display');
     for (const key of ['brightness', 'contrast', 'volume', 'resolution']) {
       const label = key[0].toUpperCase() + key.slice(1);
@@ -352,6 +462,9 @@ async function run(browser) {
     }
     await noChinese();
     assert.equal(await screenshot('light', 'en-map'), mapHeight);
+    await beginMainOff(external, internal);
+    await noChinese();
+    await cancelMainOff(true);
     await action('mirror').click();
     await moreTools('hotkeys');
     assert.equal(await action('extend').innerText(), 'Extend');
@@ -381,6 +494,65 @@ async function run(browser) {
     await action('mirror').click();
     await moreControls(external);
     passed('中英切换与恢复、菜单标题、设备原名、图块、辅助文字、明暗布局与尺寸');
+
+    await beginMainOff(external, internal);
+    await cancelMainOff();
+    await beginMainOff(external, internal);
+    await reload();
+    assert.ok(!(await confirmArea.isVisible()), 'reload kept an unconfirmed request');
+    await beginMainOff(external, internal);
+    desk.displays.splice(desk.displays.indexOf(internal), 1);
+    await reload();
+    assert.ok(!(await confirmArea.isVisible()), 'removed replacement still selectable');
+    await blockedMain(external);
+    const virtualScreen = display(internal.id, 'virtual-123', 'Virtual test screen', 1280, 720);
+    virtualScreen.virtual = true;
+    desk.displays.push(virtualScreen);
+    await reload();
+    await blockedMain(external);
+    desk.displays.pop();
+    desk.displays.push(internal);
+    await reload();
+    assert.equal(powerCalls().length, 0);
+    await beginMainOff(external, internal);
+    desk.fail.disconnectMain = '模拟主屏关闭失败';
+    await sent('disconnectMain', () => action('confirm-off').click(), external);
+    await status(desk.fail.disconnectMain);
+    delete desk.fail.disconnectMain;
+    await eventually(() => action('power', external).isEnabled(), 'main switch unavailable after failure');
+    assert.equal(desk.displays.length, 2);
+    assert.equal(desk.suspended.length, 0);
+    assert.deepEqual(powerCalls().map((p) => p.op), ['disconnectMain']);
+    if (!(await confirmArea.isVisible())) await beginMainOff(external, internal);
+    desk.noChange.add('disconnectMain');
+    await sent('disconnectMain', () => action('confirm-off').click(), external);
+    await status('系统未确认');
+    desk.noChange.delete('disconnectMain');
+    await eventually(() => action('power', external).isEnabled(), 'main switch unavailable after a no-op');
+    await beginMainOff(external, internal);
+    await mainRoundTrip(external, internal);
+    passed('外接主屏关开、取消与 Esc、虚拟屏和拔插保护、失败与假成功重试、操作互斥');
+
+    const extra = display(3, 'portable-ghi', 'Portable 15', 1600, 900);
+    extra.x = -extra.w;
+    controls[extra.id] = { brightness: 47, errors: {} };
+    desk.displays.push(extra);
+    await reload();
+    await beginMainOff(external, extra);
+    const candidates = page.locator('select#replacement');
+    const choices = await candidates.locator('option').allTextContents();
+    assert.equal(choices.length, 2);
+    assert.ok(choices.every((s) => !s.includes(external.name)));
+    assert.deepEqual((await candidates.locator('option').evaluateAll((opts) =>
+      opts.map((o) => o.value))).sort(), [internal.uuid, extra.uuid].sort());
+    const selected = choices.findIndex((s) => s.includes(extra.name));
+    assert.ok(selected >= 0);
+    await candidates.selectOption({ index: selected });
+    await mainRoundTrip(external, extra);
+    desk.displays.splice(desk.displays.indexOf(extra), 1);
+    await reload();
+    await moreControls(external);
+    passed('多屏选择指定替代主屏并恢复原主副屏');
 
     await adjust(external, 'contrast');
     await adjust(external, 'volume');
@@ -482,6 +654,8 @@ async function run(browser) {
     await action('mirror').click();
     await sent('mirror', () => action('duplicate').click(), internal);
     assert.equal(internal.mirror, external.id);
+    await eventually(() => action('extend').isEnabled(), 'mirror change still busy');
+    await blockedMain(external);
     await sent('mirror', () => action('extend').click(), internal);
     assert.equal(internal.mirror, null);
     await checkWidth();
@@ -511,16 +685,18 @@ async function run(browser) {
     await sent('disconnect', () => action('power', internal).click(), internal);
     await action('reconnect').waitFor();
     await card(internal).waitFor({ state: 'hidden' });
-    await protectedMain(external);
+    await eventually(() => action('reconnect').isEnabled(), 'reconnect still busy');
+    await blockedMain(external);
     assert.equal(desk.suspended.length, 1);
     await sent('reconnect', () => action('reconnect').click(), internal);
     await card(internal).waitFor();
     await moreControls(internal);
     await sent('main', () => action('main', internal).click(), internal);
     await open(internal);
-    await eventually(() => action('power', internal).isDisabled(), 'main not protected after swap');
-    await protectedMain(internal);
-    await firstScreen(internal);
+    await card(internal).locator('strong').waitFor();
+    await eventually(() => action('power', internal).isEnabled(), 'switch disabled after swap');
+    await beginMainOff(internal, external);
+    await mainRoundTrip(internal, external);
     await open(external);
     await sent('disconnect', () => action('power', external).click(), external);
     await action('reconnect').waitFor();
@@ -535,12 +711,13 @@ async function run(browser) {
     await reload();
     await open(external);
     assert.ok(await action('power', external).isDisabled());
+    await blockedMain(internal);
     assert.equal(await card(external).locator('b:has-text("不可解析")').count(), 0);
     await checkWidth();
     desk.displays.splice(desk.displays.indexOf(external), 1);
     await reload();
     await expanded(internal);
-    await protectedMain(internal);
+    await blockedMain(internal);
     assert.equal(await page.locator('[data-screen]').count(), 1);
     await checkWidth();
     await sent('closeMenu', () => page.keyboard.press('Escape'));
