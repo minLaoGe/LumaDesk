@@ -1,6 +1,6 @@
 # 命令行与构建
 
-[返回首页](../README.md) · [使用手册](guide.md)
+[中文首页](../README.md) · [English](development.en.md) · [使用手册](guide.md)
 
 ## 命令行
 

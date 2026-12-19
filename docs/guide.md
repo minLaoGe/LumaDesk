@@ -1,6 +1,6 @@
 # LumaDesk 使用手册
 
-[返回首页](../README.md) · [命令行与构建](development.md)
+[中文首页](../README.md) · [English](guide.en.md) · [命令行与构建](development.md)
 
 ## 菜单栏
 

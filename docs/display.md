@@ -1,5 +1,7 @@
 # 显示模式与多屏排列
 
+[中文首页](../README.md) · [English](display.en.md)
+
 ## 识别显示器
 
 `lumadesk list` 列出当前在线的显示器，主显示器排在第一位。`lumadesk modes main` 只读查询主显示器的模式，星号标出当前设置。程序从 CoreGraphics 获取 UUID，并通过 [ColorSync](https://developer.apple.com/documentation/colorsync/colorsyncdevicecopydeviceinfo%28_%3A_%3A%29) 查询名称。名称缺失时，内建屏显示为“内建显示器”，其他屏幕显示为“显示器”加编号。UUID 无法获取时使用临时标识 `cg-编号`，部分操作将不可用。拔插屏幕或更换扩展坞后，应重新查询显示器和模式编号。

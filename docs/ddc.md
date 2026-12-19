@@ -1,5 +1,7 @@
 # 外接显示器 DDC/CI 与 EDID
 
+[中文首页](../README.md) · [English](ddc.en.md)
+
 本模块通过 macOS 的 IOKit 访问 Apple 芯片 Mac 的外接显示器。显示器、视频连接和转接设备都需要支持 DDC/CI。内建显示器使用另一套亮度接口。经由 DisplayLink、隔离 DDC 的扩展坞或部分 HDMI 转接器时，即使能看到画面，硬件控制也可能不可用。
 
 ## 支持的控制项

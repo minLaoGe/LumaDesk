@@ -4,16 +4,24 @@
 
 <h1 align="center">LumaDesk</h1>
 
-<p align="center">在 Mac 菜单栏调节亮度、拖动排列多块屏幕，一键切换扩展与镜像。</p>
+<p align="center"><strong>简体中文</strong>　·　<a href="docs/README.en.md">English</a></p>
+
 <p align="center">
-  <strong>Apple 芯片 · macOS 14 及以上 · 中文界面</strong>
+  在 Mac 菜单栏调节亮度、拖动排列屏幕、切换扩展与镜像。<br>
+  Adjust brightness, arrange displays, and switch between extended and mirrored desktops from the Mac menu bar.
 </p>
 <p align="center">
-  <a href="https://github.com/minLaoGe/LumaDesk/releases/latest/download/LumaDesk-macOS-arm64.zip"><strong>下载 Mac 版</strong></a>　·　
-  <a href="https://github.com/minLaoGe/LumaDesk/releases/latest">版本说明</a>　·　
+  <strong>Apple Silicon · macOS 14+ · 简体中文界面 / Chinese UI</strong>
+</p>
+<p align="center">
+  <a href="https://github.com/minLaoGe/LumaDesk/releases/latest/download/LumaDesk-macOS-arm64.zip"><strong>下载 Mac 版 / Download for Mac</strong></a>　·　
+  <a href="https://github.com/minLaoGe/LumaDesk/releases/latest">版本说明 / Release notes</a>
+</p>
+<p align="center">
   <a href="docs/guide.md">使用手册</a>　·　
+  <a href="docs/guide.en.md">User guide</a>　·　
   <a href="docs/development.md">命令行与构建</a>　·　
-  <a href="docs/README.en.md">English</a>
+  <a href="docs/development.en.md">CLI and build guide</a>
 </p>
 
 <p align="center">
