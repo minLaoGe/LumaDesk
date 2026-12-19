@@ -1,0 +1,14 @@
+[package]
+name = "lumadesk"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.71"
+description = "macOS display controls for Apple Silicon"
+
+[dependencies]
+serde = { version = "=1.0.173", features = ["derive"] }
+serde_json = "=1.0.103"
+
+[profile.release]
+lto = "thin"
+strip = true

@@ -1,0 +1,5 @@
+[build]
+target-dir = "target/Build.noindex"
+
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"

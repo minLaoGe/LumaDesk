@@ -1,0 +1,1142 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>LumaDesk</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          13px -apple-system,
+          BlinkMacSystemFont,
+          'PingFang SC',
+          sans-serif;
+        color: #1b1b1d;
+        --surface: rgba(243, 241, 239, 0.21);
+        --glass: rgba(255, 255, 255, 0.49);
+        --edge: rgba(255, 255, 255, 0.83);
+        --shadow: 0 5px 12px #20180716, 0 1px 3px #17141112;
+        --hover: #1e191416;
+        --track: #392d261c;
+        --blue: #087fff;
+        --sample: linear-gradient(155deg, #d5ccc3 5%, #e6dfd8 46%, #f8f5f3 85%, #e3dcdb);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color: #f9f9fc;
+          --surface: rgba(35, 33, 33, 0.24);
+          --glass: #ffffff19;
+          --edge: #ffffff34;
+          --shadow: 0 4px 10px #0002, 0 1px 3px #0003;
+          --hover: #ffffff20;
+          --track: #100f0e4a;
+          --blue: #168aff;
+          --sample: linear-gradient(155deg, #544e47, #393535 49%, #272628);
+        }
+      }
+      * {
+        box-sizing: border-box;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      html,
+      body {
+        margin: 0;
+        overflow-x: hidden;
+        scrollbar-width: none;
+      }
+      body::-webkit-scrollbar,
+      html::-webkit-scrollbar {
+        display: none;
+      }
+      body {
+        background: var(--surface);
+      }
+      body.preview,
+      body.sample {
+        background: var(--sample);
+      }
+      #popup {
+        padding: 4px 4px 8px;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        border: 0;
+        padding: 0;
+        background: none;
+        outline: none;
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: -1px;
+      }
+      button:disabled,
+      input:disabled {
+        opacity: 0.47;
+      }
+      svg {
+        width: 16px;
+        height: 16px;
+        display: block;
+        flex: none;
+      }
+      .glass {
+        border-radius: 15px;
+        box-shadow:
+          inset 0 0 0 0.6px var(--edge),
+          var(--shadow);
+        background: var(--glass);
+        position: relative;
+      }
+      .head {
+        display: flex;
+        gap: 4px;
+        align-items: center;
+        min-height: 32px;
+        padding: 0 12px 0 4px;
+      }
+      .label,
+      .tools-title,
+      .row {
+        display: flex;
+        align-items: center;
+        width: 100%;
+        gap: 9px;
+        border-radius: 9px;
+        text-align: left;
+      }
+      .label {
+        min-width: 0;
+        flex: 1;
+        height: 28px;
+        padding-left: 7px;
+        gap: 8px;
+      }
+      .label span {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .label svg {
+        width: 17px;
+        height: 17px;
+      }
+      .label strong {
+        flex: none;
+        font:
+          600 7px/11px -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+        text-align: center;
+        width: 11px;
+        border-radius: 50%;
+        color: white;
+        background: #777675c9;
+        margin-left: -2px;
+      }
+      .label:enabled:hover,
+      .row:enabled:hover,
+      .tools-title:hover,
+      .arrow:hover,
+      .ellipsis:hover {
+        background: var(--hover);
+      }
+      .label:enabled:active,
+      .row:enabled:active,
+      .arrow:active {
+        background: #87848442;
+      }
+      .toggle {
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 28px;
+        flex: none;
+        margin-left: auto;
+      }
+      .switch {
+        position: relative;
+        width: 36px;
+        height: 16px;
+        background: #87848248;
+        box-shadow: inset 0 1px 2px #0001;
+        border-radius: 12px;
+        display: block;
+      }
+      .switch::before {
+        content: '';
+        position: absolute;
+        top: 1.5px;
+        left: 1.5px;
+        width: 21px;
+        height: 13px;
+        background: white;
+        border-radius: 10px;
+        box-shadow: 0 1px 3px #0002;
+        transition: transform 0.13s ease-in-out;
+      }
+      [aria-checked='true'] .switch {
+        background: var(--blue);
+      }
+      [aria-checked='true'] .switch::before {
+        transform: translateX(12px);
+      }
+      .toggle:disabled[aria-checked='true'] {
+        opacity: 1;
+      }
+      .label.off {
+        opacity: 0.66;
+      }
+      .controls {
+        padding: 8px 9px 0 12px;
+      }
+      .control {
+        height: 41px;
+      }
+      .spec {
+        display: flex;
+        line-height: 15px;
+        font-size: 11.5px;
+        align-items: center;
+        gap: 5px;
+        padding-right: 3px;
+      }
+      output {
+        margin-left: auto;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .slide {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 25px;
+      }
+      .slide svg {
+        width: 15px;
+        height: 15px;
+      }
+      input[type='range'] {
+        flex: 1;
+        min-width: 0;
+        height: 24px;
+        margin: 0;
+        padding: 0;
+        -webkit-appearance: none;
+        appearance: none;
+        border: none;
+        outline-offset: 1px;
+        background: transparent;
+        border-radius: 12px;
+      }
+      input[type='range']::-webkit-slider-runnable-track {
+        height: 6px;
+        border-radius: 4px;
+        background: linear-gradient(to right, white var(--p), var(--track) var(--p));
+        box-shadow:
+          0 0 0 0.5px #15131111,
+          inset 0 1px 1px #11090008;
+      }
+      input[type='range']::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        margin-top: -7px;
+        width: 24px;
+        height: 20px;
+        border-radius: 11px;
+        background: white;
+        box-shadow:
+          0 1px 4px #21170b24,
+          0 0 0 0.5px #18120c0c;
+      }
+      input:active::-webkit-slider-thumb {
+        transform: scale(1.07);
+      }
+      .arrow {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        margin: 1px auto 4px;
+        height: 22px;
+        width: 56px;
+        border-radius: 11px;
+      }
+      .arrow svg {
+        width: 19px;
+        height: 10px;
+      }
+      .arrow[aria-expanded='true'] svg {
+        transform: rotate(180deg);
+      }
+      .tail .arrow {
+        margin: 6px auto 3px;
+      }
+      #tools {
+        margin-top: 3px;
+      }
+      .tools-title {
+        padding: 0 11px;
+        height: 32px;
+        border-radius: 15px;
+      }
+      .dots {
+        display: grid;
+        place-items: center;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #8080804a;
+      }
+      .rows {
+        margin: 7px 3px 0;
+      }
+      .row {
+        height: 24px;
+        width: 100%;
+        padding: 0 8px;
+        gap: 10px;
+      }
+      .row > svg {
+        width: 15px;
+        height: 15px;
+      }
+      .row .end {
+        margin-left: auto;
+        width: 10px;
+        height: 12px;
+        opacity: 0.75;
+      }
+      .row .switch {
+        margin-left: auto;
+        margin-right: 1px;
+      }
+      .extra {
+        margin: 3px -6px 0 -8px;
+      }
+      .extra .row {
+        font-size: 12px;
+      }
+      #status:not(:empty),
+      .empty {
+        margin: 6px 7px;
+        padding: 6px 9px;
+        line-height: 1.45;
+        font-size: 12px;
+        border-radius: 9px;
+        background: var(--glass);
+        overflow-wrap: anywhere;
+      }
+      #status:not(:empty) {
+        position: sticky;
+        top: 3px;
+        z-index: 1;
+        -webkit-backdrop-filter: blur(24px);
+        backdrop-filter: blur(24px);
+      }
+      footer {
+        display: flex;
+        justify-content: flex-end;
+        padding: 3px 7px 1px;
+      }
+      .ellipsis {
+        width: 19px;
+        height: 19px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+      }
+      .ellipsis svg {
+        width: 13px;
+      }
+      #options {
+        border-top: 0.5px solid #8885;
+        padding: 5px 0 2px;
+        margin-top: 4px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *::before {
+          transition: none !important;
+        }
+      }
+      .drawer {
+        margin: 1px -2px 4px;
+        border-radius: 13px;
+        background: #7a746a21;
+        box-shadow: inset 0 0 0 0.6px var(--edge);
+        padding: 2px;
+      }
+      .drawer .row {
+        height: 25px;
+      }
+      .drawer .end {
+        transform: rotate(90deg);
+      }
+      .drawer .entry {
+        font-size: 12px;
+      }
+      .drawer .entry .end {
+        transform: none;
+      }
+      #diagram {
+        height: 128px;
+        position: relative;
+        touch-action: none;
+        overflow: hidden;
+      }
+      .tile {
+        position: absolute;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        cursor: grab;
+        background: linear-gradient(165deg, #89868369, #736f6952);
+        color: inherit;
+        border-radius: 5px;
+        border: 1px solid var(--edge);
+        font-size: 10px;
+        text-align: center;
+        padding: 3px;
+        line-height: 1.2;
+        overflow-wrap: anywhere;
+      }
+      .tile.primary {
+        border-top: 4px solid white;
+      }
+      .tile.active {
+        cursor: grabbing;
+        outline: 2px solid var(--blue);
+        outline-offset: -2px;
+      }
+      .note {
+        padding: 7px 9px;
+        color: inherit;
+        opacity: 0.73;
+        font-size: 11px;
+      }
+      .pair {
+        padding: 5px 8px 8px;
+        font-size: 11px;
+        overflow-wrap: anywhere;
+      }
+      .segment {
+        display: flex;
+        padding: 2px;
+        border-radius: 9px;
+        background: var(--hover);
+        margin-top: 5px;
+      }
+      .segment button {
+        width: 50%;
+        height: 22px;
+        border-radius: 8px;
+        font-size: 12px;
+      }
+      .segment button[aria-pressed='true'] {
+        background: var(--glass);
+        box-shadow: 0 1px 2px #281b1422;
+        opacity: 1;
+      }
+      .segment button:enabled:hover {
+        background: var(--hover);
+      }
+    </style>
+  </head>
+  <body>
+    <main id="popup">
+      <div role="status" id="status" aria-live="polite"></div>
+      <div id="screens"><div class="empty">正在检测显示器…</div></div>
+      <div id="tools"></div>
+    </main>
+    <script>
+      /*LAYOUT*/
+      'use strict';
+      const paths = {
+        screen:
+          '<rect x="2.2" y="4" width="19.6" height="13.3" rx="1.6" fill="currentColor" fill-opacity=".16"/><path d="M12 17v3m-4 0h8"/>',
+        laptop:
+          '<path d="M3 18V6q0-1 1-1h16q1 0 1 1v12" fill="currentColor" fill-opacity=".12"/><path d="M1 18.5h22m-12-11h2"/>',
+        virtual:
+          '<rect x="2" y="4" width="20" height="13" rx="1.5"/><path d="M9 20h6M12 7v7m-3.5-3.5h7"/>',
+        brightness:
+          '<circle cx="12" cy="12" r="5" fill="currentColor"/><path stroke-width="1.8" d="M12 1.5V4m0 16v2.5M1.5 12H4m16 0h2.5M4.6 4.6l1.8 1.8m11.2 11.2 1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/>',
+        contrast:
+          '<circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18" fill="currentColor"/>',
+        volume:
+          '<path d="M2 9h4l6-5v16l-6-5H2Z" fill="currentColor"/><path d="M15 8q4 4 0 8m3-11q7 7 0 14"/>',
+        resolution:
+          '<path d="M3 21V3h18v18Z" stroke-dasharray="2 3" opacity=".55"/><path d="M3 3v18h18M7 17 17 7m-5 0h5v5m-5 5H7v-5"/>',
+        displays:
+          '<rect x="2" y="4" width="15" height="12" rx="1.6"/><rect x="12" y="9" width="10" height="9" rx="1.4" fill="currentColor" fill-opacity=".1"/><path d="M8 16v3m-3 0h6m5 1h3"/>',
+        arrange:
+          '<path d="M12 2v20M2 12h20M9 5l3-3 3 3m0 14-3 3-3-3M5 9l-3 3 3 3m14 0 3-3-3-3" stroke-width="2"/>',
+        mirror:
+          '<rect x="7" y="8" width="15" height="12" rx="1.7"/><path d="M4 16H3Q2 16 2 15V5Q2 4 3 4h13q1 0 1 1v1"/>',
+        pip: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M11 11h8v6h-8Z" fill="currentColor" fill-opacity=".38"/>',
+        awake:
+          '<path d="M3 9h15v6q0 5-5 5H8q-5 0-5-5Zm15 1h1a3 3 0 1 1 0 6h-1M6 6q-2-1 0-3m5 3q-2-1 0-3m5 3q-2-1 0-3"/>',
+        refresh: '<path d="M20.5 11a8.5 8.5 0 1 0-2 6.5M21 5v6h-6"/>',
+        settings:
+          '<circle cx="12" cy="12" r="7.3"/><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9.2" stroke-width="3" stroke-dasharray=".3 3.31"/>',
+        quit: '<rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="m9 9 6 6m0-6-6 6"/>',
+        main: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20" stroke-width="2"/>',
+        details: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.3"/>',
+        keyboard:
+          '<rect x="1" y="5" width="22" height="14" rx="2"/><path stroke-dasharray=".6 3.6" d="M4 9h17M4 12h17"/><path d="M8 16h8"/>',
+        dots: '<path stroke-width="3.2" d="M4.5 12h.1M12 12h.1M19.5 12h.1"/>',
+        right: '<path d="m7 3 9 9-9 9" stroke-width="2.4"/>',
+      };
+      function icon(key, cls = '') {
+        return (
+          '<svg aria-hidden="true" class="' +
+          cls +
+          '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.65">' +
+          paths[key] +
+          '</svg>'
+        );
+      }
+      const $ = (s) => document.querySelector(s);
+      const esc = (s) =>
+        String(s).replace(
+          /[&<>"']/g,
+          (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+        );
+      const nameOf = (d) => (d.builtin ? '内建显示器' : d.name);
+      const ref = (d) => ({ id: d.id, uuid: d.uuid });
+      let displays = [],
+        saved = [],
+        prefs = {},
+        locked = false,
+        busy = false,
+        toolsOpen = true,
+        more = false;
+      let generation = 0,
+        announced = false,
+        lastHeight = 0,
+        statusTimer,
+        refreshPending = false;
+      const expanded = new Map(),
+        advanced = new Set(),
+        values = new Map(),
+        writes = new Map();
+      const labels = { brightness: '亮度', contrast: '对比度', volume: '音量', resolution: '分辨率' };
+      async function cmd(op, payload = {}) {
+        let r = await window.webkit.messageHandlers.desk.postMessage({ op, ...payload });
+        if (typeof r === 'string') r = JSON.parse(r);
+        if (!r.ok) throw Error(r.error || '操作未完成');
+        return r.data;
+      }
+      function report(error) {
+        clearTimeout(statusTimer);
+        $('#status').textContent = error.message || String(error);
+        statusTimer = setTimeout(() => ($('#status').textContent = ''), 5500);
+      }
+      function fit() {
+        const height = Math.ceil($('#popup').getBoundingClientRect().height);
+        if (height && height !== lastHeight) {
+          lastHeight = height;
+          return cmd('size', { height });
+        }
+      }
+      function arrow(a, open, text) {
+        return `<button class="arrow" data-a="${a}" aria-label="${text}" title="${text}" aria-expanded="${open}">
+    <svg aria-hidden="true" viewBox="0 0 20 10"><path d="M3 3.5l7 3 7-3" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>`;
+      }
+      function row(a, glyph, title, trailing = false, disabled = false) {
+        return `<button class="row" data-a="${a}" ${disabled ? 'disabled' : ''}>${icon(glyph)}${title}${trailing ? icon('right', 'end') : ''}</button>`;
+      }
+      function option(a, glyph, title) {
+        return `<button class="row" data-a="${a}" role="switch" aria-checked="${!!prefs[a]}">${icon(glyph)}${title}<i class="switch"></i></button>`;
+      }
+      let pane = '',
+        drag = null,
+        undo;
+      function drawer(a, glyph, title, content) {
+        const button = row(a, glyph, title, true).replace(
+          '<button ',
+          '<button aria-expanded="' + (pane === a) + '" ',
+        );
+        return pane === a ? '<div class="drawer">' + button + content + '</div>' : button;
+      }
+      function geometry(screens) {
+        const x = Math.min(...screens.map((d) => d.x)),
+          y = Math.min(...screens.map((d) => d.y));
+        const w = Math.max(...screens.map((d) => d.x + d.w)) - x,
+          h = Math.max(...screens.map((d) => d.y + d.h)) - y;
+        const scale = Math.min(224 / w, 101 / h);
+        return { x, y, w, h, scale };
+      }
+      function tiles(screens, active) {
+        const { x, y, w, h, scale } = geometry(screens);
+        return screens
+          .map((d) => {
+            const left = (d.x - x - w / 2) * scale,
+              top = (d.y - y - h / 2) * scale;
+            return `<div data-tile="${d.id}" class="tile${d.main ? ' primary' : ''}${d === active ? ' active' : ''}" title="${esc(nameOf(d))}"
+     style="left:calc(50% + ${left}px);top:calc(50% + ${top}px);width:${d.w * scale}px;height:${d.h * scale}px">${esc(nameOf(d))}</div>`;
+          })
+          .join('');
+      }
+      function mapPane() {
+        const free = displays.filter((d) => !d.mirror);
+        const canUndo = undo && JSON.stringify(desktopSnapshot(displays)) === undo.after;
+        return (
+          (free.length < 2
+            ? '<div class="note">扩展显示时可拖动屏幕调整位置</div>'
+            : `<div id="diagram" aria-label="拖动调整屏幕位置">${tiles(free)}</div>`) +
+          (canUndo ? row('undo', 'refresh', '撤销移动', false, busy || locked) : '') +
+          row('arrange', 'displays', '打开屏幕排列…', true).replace('class="row"', 'class="row entry"')
+        );
+      }
+      function mirrorPane() {
+        const main = displays.find((d) => d.main && !d.mirror);
+        const available = displays.filter((d) => !d.main && !d.virtual);
+        if (!main || !available.length) return '<div class="note">请先连接或打开副屏</div>';
+        return available
+          .map((d) => {
+            const copy = !!d.mirror,
+              blocked = locked || busy || displays.some((s) => s.mirror === d.id);
+            const source = displays.find((s) => s.id === d.mirror) || main;
+            return `<div class="pair" data-target="${d.id}">${esc(nameOf(d))} · ${copy ? '正在复制' : '可复制'}${esc(nameOf(source))}
+      <div class="segment">
+        <button data-a="extend" aria-pressed="${!copy}" ${!copy || blocked ? 'disabled' : ''}>扩展</button>
+        <button data-a="duplicate" aria-pressed="${copy}" ${copy || blocked ? 'disabled' : ''}>复制（镜像）</button>
+      </div></div>`;
+          })
+          .join('');
+      }
+      function tools() {
+        $('#tools').innerHTML =
+          `<button class="tools-title glass" data-a="tools" aria-expanded="${toolsOpen}"><span class="dots">${icon('dots')}</span>工具</button>
+    ${
+      toolsOpen
+        ? `<div class="rows">
+      ${row('panel', 'displays', '显示器与虚拟屏', true)}
+      ${row('virtual', 'virtual', '新建虚拟屏…', true)}
+      ${drawer('map', 'arrange', '移动显示器', pane === 'map' ? mapPane() : '')}
+      ${drawer('mirror', 'mirror', '扩展与镜像', pane === 'mirror' ? mirrorPane() : '')}
+      ${row('pip', 'pip', '画中画…', true)}
+      ${option('awake', 'awake', '保持屏幕常亮')}
+      ${row('refresh', 'refresh', '重新检测显示器')}
+      ${row('settings', 'settings', '设置…')}
+      ${row('quit', 'quit', '退出 LumaDesk')}
+    </div>`
+        : ''
+    }
+    ${arrow('tools-toggle', toolsOpen, toolsOpen ? '收起工具' : '展开工具')}
+    ${
+      more
+        ? `<div id="options">
+      ${option('hotkeys', 'keyboard', '全局快捷键')}
+      ${option('sync', 'brightness', '多屏亮度同步')}
+      ${row('reconnect-all', 'screen', '连接所有显示器', false, !saved.length || busy || locked)}
+    </div>`
+        : ''
+    }
+    <footer><button class="ellipsis glass" data-a="more" aria-label="更多选项" aria-expanded="${more}" title="更多选项">${icon('dots')}</button></footer>`;
+      }
+      // Keep one mode per logical size. Prefer the current pixel density and refresh
+      // rate, and always use the exact active mode at the slider's resting position.
+      function modes(d) {
+        const cur = d.current,
+          sizes = new Map();
+        const cost = (m) => (m.hidpi === cur.hidpi ? 0 : 1000) + Math.abs(m.hz - cur.hz);
+        for (const m of d.modes || []) {
+          const key = m.w + 'x' + m.h,
+            old = sizes.get(key);
+          if (!old || cost(m) < cost(old)) sizes.set(key, m);
+        }
+        sizes.set(cur.w + 'x' + cur.h, cur);
+        return [...sizes.values()].sort((a, b) => a.w - b.w || a.h - b.h);
+      }
+      function resolution(m) {
+        return `${m.w} × ${m.h}${m.hidpi ? ' · HiDPI' : m.hz ? ' · ' + Math.round(m.hz) + ' Hz' : ''}`;
+      }
+      function control(d, key) {
+        const mode = key === 'resolution',
+          hw = values.get(d.uuid);
+        const n = mode ? d.choices.indexOf(d.current) : hw?.[key];
+        const max = mode ? d.choices.length - 1 : 100;
+        const disabled = locked || busy || n == null || max === 0;
+        const value = mode ? resolution(d.current) : n != null ? n + '%' : hw ? '不可用' : '读取中…';
+        const title = mode
+          ? '松开后试用新分辨率，15 秒内未确认会还原'
+          : hw?.errors?.[key] || labels[key];
+        return `<label class="control" style="display:block" title="${esc(title)}">
+    <span class="spec">${labels[key]}<output>${value}</output></span>
+    <span class="slide">${icon(key)}<input type="range" aria-label="${esc(nameOf(d))} · ${labels[key]}" aria-valuetext="${value}" data-key="${key}" min="0" max="${max}" value="${n ?? 0}" style="--p:${((n ?? 0) * 100) / (max || 1)}%" ${disabled ? 'disabled' : ''}></span>
+  </label>`;
+      }
+      function details(d) {
+        const hw = values.get(d.uuid);
+        let controls = '';
+        if (!d.virtual) controls += control(d, 'brightness');
+        controls += control(d, 'resolution');
+        const open = advanced.has(d.uuid);
+        if (open) {
+          if (hw?.volume != null) controls += control(d, 'volume');
+          if (hw?.contrast != null) controls += control(d, 'contrast');
+          controls += `<div class="extra">
+      ${!d.main && !d.mirror && !d.virtual ? row('main', 'main', '设为主屏幕', false, locked || busy) : ''}
+      ${row('modes', 'resolution', '分辨率与刷新率', true)}
+      ${row('details', 'displays', '显示器设置…', true)}
+    </div>`;
+        }
+        return `<div class="controls">${controls}</div>${arrow('more-controls', open, open ? '收起显示器选项' : '更多显示器选项')}`;
+      }
+      function powerReason(d) {
+        if (locked) return '请先确认正在试用的分辨率';
+        if (busy) return '正在更新显示器';
+        if (d.offline) return '';
+        if (d.main) return '主屏不能关闭，请先将另一台显示器设为主屏';
+        if (d.virtual) return '请在显示器的详细信息中移除虚拟屏';
+        if (d.mirror || displays.some((s) => s.mirror === d.id)) return '请先解除镜像';
+        if (!displays.some((s) => s.main && !s.virtual && !s.mirror))
+          return '需要一台独立工作的实体主屏';
+        return d.offReason || '';
+      }
+      function head(d) {
+        const on = !d.offline,
+          open = !!expanded.get(d.uuid),
+          reason = powerReason(d);
+        const name = esc(nameOf(d)),
+          action = (on ? '关闭' : '打开') + '「' + name + '」';
+        return `<div class="head">
+    <button class="label${on ? '' : ' off'}" data-a="${on ? 'expand' : 'restore'}" title="${on ? name : action}" ${on ? 'aria-expanded="' + open + '"' : reason ? 'disabled' : ''}>
+      ${icon(d.builtin ? 'laptop' : d.virtual ? 'virtual' : 'screen')}<span>${name}</span>${d.main ? '<strong title="主屏幕" aria-label="主屏幕">M</strong>' : ''}${d.mirror ? icon('mirror') : ''}
+    </button>
+    <button class="toggle" role="switch" aria-checked="${on}" aria-label="${action}" title="${esc(reason) || action}" data-a="${on ? 'power' : 'reconnect'}" ${reason ? 'disabled' : ''}><i class="switch"></i></button>
+  </div>`;
+      }
+      function render() {
+        let html = '',
+          group = [];
+        function flush() {
+          if (!group.length) return;
+          const online = group.some((d) => !d.offline);
+          html += `<div class="tail"><div class="glass">${group
+            .map((d) => `<div ${d.offline ? 'data-saved' : 'data-screen'}="${d.id}">${head(d)}</div>`)
+            .join('')}</div>
+      ${online ? arrow('expand-all', false, '展开显示器') : ''}</div>`;
+          group = [];
+        }
+        for (const d of [...displays, ...saved]) {
+          if (!d.offline && expanded.get(d.uuid)) {
+            flush();
+            html += `<section data-screen="${d.id}"><div class="glass">${head(d)}</div>${details(d)}</section>`;
+          } else group.push(d);
+        }
+        flush();
+        $('#screens').innerHTML = html || '<div class="empty">未检测到显示器</div>';
+        tools();
+        fit();
+      }
+      async function inspect(d, token) {
+        if (d.virtual || d.reading) return;
+        d.reading = true;
+        let hw;
+        try {
+          hw = await cmd('inspect', ref(d));
+        } catch (e) {
+          hw = { errors: { brightness: e.message } };
+        }
+        d.reading = false;
+        if (token !== generation || displays.find((s) => s.uuid === d.uuid) !== d) return;
+        values.set(d.uuid, hw);
+        const section = $('section[data-screen="' + d.id + '"]');
+        if (section) {
+          // A pending inspection must not cancel an active resolution drag.
+          const old = section.querySelector('[data-key=brightness]')?.closest('label');
+          if (old) old.outerHTML = control(d, 'brightness');
+          if (advanced.has(d.uuid)) {
+            const extra = section.querySelector('.extra');
+            if (extra)
+              extra.insertAdjacentHTML(
+                'beforebegin',
+                ['volume', 'contrast']
+                  .filter((k) => hw[k] != null)
+                  .map((k) => control(d, k))
+                  .join(''),
+              );
+          }
+        }
+      }
+      async function load() {
+        const token = ++generation;
+        const [list, settings] = await Promise.all([cmd('list'), cmd('settings')]);
+        if (token !== generation) return;
+        locked = list.trial?.remaining != null;
+        displays = list.displays.slice().sort((a, b) => Number(b.main) - Number(a.main));
+        saved = (list.suspended || [])
+          .filter((d) => !displays.some((s) => s.uuid === d.uuid))
+          .map((d) => ({ ...d, offline: true }));
+        prefs = { ...settings, sync: list.sync };
+        values.clear();
+        for (const d of displays) {
+          d.choices = modes(d);
+          if (!expanded.has(d.uuid)) expanded.set(d.uuid, d.main || displays.length === 1);
+        }
+        for (const uuid of expanded.keys()) {
+          if (![...displays, ...saved].some((d) => d.uuid === uuid)) {
+            expanded.delete(uuid);
+            advanced.delete(uuid);
+          }
+        }
+        render();
+        if (list.warning) report(list.warning);
+        else if (locked) report('请在主窗口确认或还原正在试用的显示模式');
+        await Promise.all(displays.filter((d) => expanded.get(d.uuid)).map((d) => inspect(d, token)));
+      }
+      async function reloadMenu() {
+        if (busy || writes.size || drag) {
+          refreshPending = true;
+          return;
+        }
+        try {
+          await load();
+        } catch (e) {
+          report(e);
+        } finally {
+          if (!announced) {
+            announced = true;
+            await fit();
+            await cmd('ready');
+          }
+        }
+      }
+      window.reloadMenu = reloadMenu;
+      function drain() {
+        if (!busy && !writes.size && refreshPending) {
+          refreshPending = false;
+          reloadMenu();
+        }
+      }
+      function show(d, open) {
+        expanded.set(d.uuid, open);
+        if (open && !values.has(d.uuid)) inspect(d, generation).catch(report);
+      }
+      async function change(op, targets, params = {}) {
+        if (busy || locked || writes.size) return report('正在更新显示器，请稍后再试');
+        const errors = [];
+        busy = true;
+        ++generation;
+        render();
+        try {
+          for (const d of targets) {
+            try {
+              await cmd(op, { ...ref(d), ...params });
+            } catch (e) {
+              errors.push(e.message || String(e));
+            }
+          }
+          await load();
+          for (const d of targets) {
+            const online = displays.find((s) => s.uuid === d.uuid),
+              offline = saved.some((s) => s.uuid === d.uuid);
+            let ok = false;
+            if (op === 'arrange') {
+              const after = desktopSnapshot(displays);
+              ok = matchesDrop(after, d, params);
+              undo = ok
+                ? {
+                    uuid: d.uuid,
+                    after: JSON.stringify(after),
+                    pos: d.main ? { x: -params.x, y: -params.y } : { x: d.x, y: d.y },
+                  }
+                : null;
+            } else if (op === 'mirror') {
+              const source = displays.find((s) => s.uuid === params.sourceUuid);
+              ok =
+                online &&
+                (params.source == null ? !online.mirror : source && online.mirror === source.id);
+            } else
+              ok =
+                op === 'main'
+                  ? online?.main
+                  : op === 'disconnect'
+                    ? !online && offline
+                    : online && !offline;
+            if (!ok && !errors.length)
+              errors.push('系统未确认「' + nameOf(d) + '」的状态变化，请重新检测');
+          }
+          if (errors.length) report(errors.join('，'));
+        } finally {
+          busy = false;
+          render();
+          drain();
+        }
+      }
+      async function act(button) {
+        const a = button.dataset.a;
+        const holder = button.closest('[data-screen],[data-saved]');
+        const d = holder?.hasAttribute('data-saved')
+          ? saved.find((s) => s.id === +holder.dataset.saved)
+          : displays.find((s) => s.id === Number(holder?.dataset.screen));
+        const navigate = (page, screen, extra = {}) =>
+          cmd('navigate', { page, ...(screen ? ref(screen) : {}), ...extra });
+        switch (a) {
+          case 'expand':
+            show(d, !expanded.get(d.uuid));
+            return render();
+          case 'expand-all':
+            displays.filter((s) => !expanded.get(s.uuid)).forEach((s) => show(s, true));
+            return render();
+          case 'more-controls':
+            if (advanced.has(d.uuid)) advanced.delete(d.uuid);
+            else advanced.add(d.uuid);
+            return render();
+          case 'tools':
+          case 'tools-toggle':
+            toolsOpen = !toolsOpen;
+            return tools();
+          case 'more':
+            more = !more;
+            tools();
+            if (more) $('#options').scrollIntoView({ block: 'nearest' });
+            return;
+          case 'awake':
+          case 'hotkeys':
+          case 'sync': {
+            button.disabled = true;
+            const data = await cmd(a, { value: !prefs[a] });
+            if (a === 'sync') prefs.sync = data;
+            else Object.assign(prefs, data);
+            tools();
+            return;
+          }
+          case 'power':
+          case 'reconnect':
+          case 'restore':
+            if (!powerReason(d)) return change(d.offline ? 'reconnect' : 'disconnect', [d]);
+            return;
+          case 'main':
+            return change('main', [d]);
+          case 'reconnect-all':
+            return change('reconnect', saved.slice());
+          case 'refresh':
+            button.disabled = true;
+            try {
+              return await reloadMenu();
+            } finally {
+              button.disabled = false;
+            }
+          case 'details':
+            return navigate('light', d);
+          case 'modes':
+            return navigate('modes', d);
+          case 'map':
+          case 'mirror':
+            pane = pane === a ? '' : a;
+            tools();
+            return;
+          case 'extend':
+          case 'duplicate': {
+            const target = displays.find(
+              (s) => s.id === +button.closest('[data-target]').dataset.target,
+            );
+            const source = displays.find((s) => s.main && !s.mirror);
+            if (!target || target.main || target.virtual || !source) return;
+            const copy = a === 'duplicate';
+            return change('mirror', [target], {
+              source: copy ? source.id : null,
+              sourceUuid: copy ? source.uuid : null,
+            });
+          }
+          case 'undo': {
+            const screen = displays.find((s) => s.uuid === undo?.uuid);
+            if (screen && undo.after === JSON.stringify(desktopSnapshot(displays))) {
+              const pos = undo.pos;
+              await change('arrange', [screen], { ...pos, screens: desktopSnapshot(displays) });
+              undo = null;
+              tools();
+            }
+            return;
+          }
+          case 'arrange':
+          case 'settings':
+          case 'virtual':
+            return navigate(a);
+          case 'panel':
+            return navigate('light', displays[0]);
+          case 'pip':
+            return cmd('pip');
+          case 'quit':
+            return cmd('quitMenu');
+        }
+      }
+      function setValue(input, value, label) {
+        input.value = value;
+        input.style.setProperty('--p', (value * 100) / (+input.max || 1) + '%');
+        input.setAttribute('aria-valuetext', label);
+        input.closest('label').querySelector('output').textContent = label;
+      }
+      // DDC writes are serial and can take longer than a pointer event. Only send
+      // the newest pending value, and flush the final position on release.
+      async function write(job) {
+        if (job.running) return;
+        clearTimeout(job.timer);
+        job.running = true;
+        const { d, key, id } = job;
+        try {
+          while (job.next != null) {
+            const value = job.next;
+            job.next = null;
+            const hw = values.get(d.uuid);
+            if (!hw || !displays.includes(d)) break;
+            try {
+              if (value === hw[key]) continue;
+              const r = await cmd('hardware', { ...ref(d), key, value });
+              hw[key] = r.value;
+              if (r.errors?.length) report(r.errors.join('，'));
+              if (key === 'brightness' && prefs.sync) {
+                // Avoid replacing a range element under the pointer while dragging.
+                if (r.errors?.length) refreshPending = true;
+                else
+                  for (const other of displays) {
+                    const mirror = values.get(other.uuid);
+                    if (
+                      other === d ||
+                      mirror?.brightness == null ||
+                      writes.has(other.uuid + ':brightness')
+                    )
+                      continue;
+                    mirror.brightness = r.value;
+                    const slider = $('[data-screen="' + other.id + '"] [data-key="brightness"]');
+                    if (slider) setValue(slider, r.value, r.value + '%');
+                  }
+              }
+            } catch (e) {
+              report(e);
+            }
+            if (job.next == null) {
+              const input = $('[data-screen="' + d.id + '"] [data-key="' + key + '"]');
+              if (input) setValue(input, hw[key], hw[key] + '%');
+            }
+          }
+        } finally {
+          writes.delete(id);
+          drain();
+        }
+      }
+      function adjust(input, commit) {
+        const d = displays.find((s) => s.id === Number(input.closest('[data-screen]')?.dataset.screen));
+        if (!d || input.disabled || locked || busy) return;
+        const key = input.dataset.key,
+          value = +input.value;
+        if (key === 'resolution') {
+          const m = d.choices[value];
+          setValue(input, value, resolution(m));
+          if (commit && m.id !== d.current.id) {
+            setValue(input, d.choices.indexOf(d.current), resolution(d.current));
+            cmd('navigate', { page: 'modes', ...ref(d), mode: m.id }).catch(report);
+          }
+          return;
+        }
+        setValue(input, value, value + '%');
+        const id = d.uuid + ':' + key;
+        let job = writes.get(id);
+        if (!job) {
+          job = { id, d, key };
+          writes.set(id, job);
+          job.timer = setTimeout(() => write(job), 70);
+        }
+        job.next = value;
+        if (commit) write(job);
+      }
+      document.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-a]');
+        if (b && !b.disabled)
+          act(b).catch((err) => {
+            b.disabled = false;
+            report(err);
+          });
+      });
+      for (const type of ['input', 'change']) {
+        document.addEventListener(type, (e) => {
+          if (e.target.matches('input[data-key]')) adjust(e.target, type === 'change');
+        });
+      }
+      document.addEventListener('pointerdown', (e) => {
+        const target = e.target.closest('[data-tile]');
+        if (!target || e.button !== 0 || busy || locked || drag) return;
+        const screens = displays.filter((d) => !d.mirror);
+        const screen = screens.find((d) => d.id === +target.dataset.tile);
+        if (!screen || screens.length < 2) return;
+        const box = $('#diagram');
+        box.setPointerCapture(e.pointerId);
+        drag = {
+          screen,
+          screens,
+          box,
+          pointer: e.pointerId,
+          left: e.clientX,
+          top: e.clientY,
+          scale: geometry(screens).scale,
+        };
+      });
+      function moveTile(e) {
+        if (!drag || e.pointerId !== drag.pointer) return;
+        const { screen, screens, box, scale } = drag;
+        const dx = e.clientX - drag.left,
+          dy = e.clientY - drag.top;
+        drag.pos =
+          Math.hypot(dx, dy) < 4
+            ? null
+            : snapPosition(screens, screen.id, screen.x + dx / scale, screen.y + dy / scale, 6 / scale);
+        const moved = { ...screen, ...drag.pos };
+        box.innerHTML = tiles(
+          screens.map((s) => (s === screen ? moved : s)),
+          moved,
+        );
+      }
+      function endDrag(commit) {
+        if (!drag) return;
+        const { screen, pos, box, pointer } = drag;
+        drag = null;
+        if (box.hasPointerCapture(pointer)) box.releasePointerCapture(pointer);
+        if (
+          commit &&
+          box.isConnected &&
+          displays.includes(screen) &&
+          pos &&
+          (pos.x !== screen.x || pos.y !== screen.y)
+        )
+          change('arrange', [screen], { ...pos, screens: desktopSnapshot(displays) }).catch(report);
+        else {
+          tools();
+          drain();
+        }
+      }
+      document.addEventListener('pointermove', moveTile);
+      document.addEventListener('pointerup', (e) => {
+        if (e.pointerId !== drag?.pointer) return;
+        moveTile(e);
+        endDrag(true);
+      });
+      for (const event of ['lostpointercapture', 'pointercancel']) {
+        document.addEventListener(event, (e) => {
+          if (e.pointerId === drag?.pointer) endDrag(false);
+        });
+      }
+      window.addEventListener('blur', () => endDrag(false));
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && drag) {
+          e.preventDefault();
+          return endDrag(false);
+        }
+        if (e.key === 'Escape') cmd('closeMenu').catch(report);
+      });
+      document.addEventListener('contextmenu', (e) => e.preventDefault());
+      new ResizeObserver(() => {
+        if (announced || displays.length) fit();
+      }).observe($('#popup'));
+      reloadMenu();
+    </script>
+  </body>
+</html>
