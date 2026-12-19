@@ -2,6 +2,7 @@
 //! Keep one Colors instance for the GUI lifetime. Never restore all ColorSync
 //! profiles globally, since other displays may belong to other tools.
 
+use crate::i18n::{tr, tr_format};
 use std::{
     collections::HashMap,
     ffi::{c_char, c_void},
@@ -50,7 +51,7 @@ struct Backlight {
 
 fn backlight(id: u32) -> Result<&'static Backlight, String> {
     if id == 0 || unsafe { CGDisplayIsOnline(id) == 0 || CGDisplayIsBuiltin(id) == 0 } {
-        return Err("请先连接内建显示器".into());
+        return Err(tr("请先连接内建显示器", "Connect the built-in display first").into());
     }
     // DisplayServices is private. Resolve it once, keep it loaded while the
     // function pointers are in use and fail explicitly on unsupported systems.
@@ -73,28 +74,44 @@ fn backlight(id: u32) -> Result<&'static Backlight, String> {
         })
     })
     .as_ref()
-    .ok_or_else(|| "此系统的内置屏亮度接口不可用".into())
+    .ok_or_else(|| {
+        tr(
+            "此系统的内置屏亮度接口不可用",
+            "Built-in display brightness controls are unavailable on this system",
+        )
+        .into()
+    })
 }
 
 pub fn builtin_brightness(id: u32) -> Result<f32, String> {
     let mut level = f32::NAN;
     let status = unsafe { (backlight(id)?.get)(id, &mut level) };
     if status != 0 || !(0.0..=1.0).contains(&level) {
-        return Err(format!("无法读取内置屏亮度（状态码 {status}）"));
+        return Err(tr_format!(
+            "无法读取内置屏亮度（状态码 {status}）",
+            "Could not read built-in display brightness (status {status})"
+        ));
     }
     Ok(level)
 }
 
 pub fn set_builtin_brightness(id: u32, value: f32) -> Result<(), String> {
     if !(0.0..=1.0).contains(&value) {
-        return Err("内置屏亮度范围为 0% 到 100%".into());
+        return Err(tr(
+            "内置屏亮度范围为 0% 到 100%",
+            "Built-in display brightness must be between 0% and 100%",
+        )
+        .into());
     }
     if id == 0 || unsafe { CGDisplayIsActive(id) == 0 } {
-        return Err("请先唤醒内建显示器".into());
+        return Err(tr("请先唤醒内建显示器", "Wake the built-in display first").into());
     }
     let status = unsafe { (backlight(id)?.set)(id, value) };
     if status != 0 {
-        return Err(format!("无法设置内置屏亮度（状态码 {status}）"));
+        return Err(tr_format!(
+            "无法设置内置屏亮度（状态码 {status}）",
+            "Could not set built-in display brightness (status {status})"
+        ));
     }
     Ok(())
 }
@@ -119,13 +136,25 @@ fn white_point(t: f64) -> [f64; 3] {
 
 fn gains(brightness: f32, kelvin: u32, rgb: [f32; 3]) -> Result<[f32; 3], String> {
     if !(0.1..=1.0).contains(&brightness) {
-        return Err("软件亮度范围为 10% 到 100%".into());
+        return Err(tr(
+            "软件亮度范围为 10% 到 100%",
+            "Software brightness must be between 10% and 100%",
+        )
+        .into());
     }
     if !(1000..=15000).contains(&kelvin) {
-        return Err("色温范围为 1000 到 15000 K".into());
+        return Err(tr(
+            "色温范围为 1000 到 15000 K",
+            "Color temperature must be between 1,000 and 15,000 K",
+        )
+        .into());
     }
     if rgb.iter().any(|v| !(0.0..=1.0).contains(v)) {
-        return Err("各颜色通道范围为 0% 到 100%".into());
+        return Err(tr(
+            "各颜色通道范围为 0% 到 100%",
+            "Each color channel must be between 0% and 100%",
+        )
+        .into());
     }
     // Scale relative to the user's existing white point. Keep the brightest
     // channel at unity before applying manual gains and software dimming.
@@ -138,7 +167,11 @@ fn gains(brightness: f32, kelvin: u32, rgb: [f32; 3]) -> Result<[f32; 3], String
     let result =
         std::array::from_fn(|i| brightness * rgb[i] * (linear[i] / peak).powf(1.0 / 2.2) as f32);
     if result.iter().all(|v| *v < 0.01) {
-        return Err("此组合会让画面过暗，请调高亮度或颜色通道".into());
+        return Err(tr(
+            "此组合会让画面过暗，请调高亮度或颜色通道",
+            "This combination would make the screen too dark. Increase brightness or RGB gain.",
+        )
+        .into());
     }
     Ok(result)
 }
@@ -147,7 +180,11 @@ type Identity = [u32; 4];
 
 fn identity(id: u32) -> Result<Identity, String> {
     if id == 0 || unsafe { CGDisplayIsActive(id) == 0 } {
-        return Err("显示器已休眠或断开连接".into());
+        return Err(tr(
+            "显示器已休眠或断开连接",
+            "The display is asleep or disconnected",
+        )
+        .into());
     }
     Ok(unsafe {
         [
@@ -166,7 +203,11 @@ impl Table {
     fn read(id: u32) -> Result<Self, String> {
         let capacity = unsafe { CGDisplayGammaTableCapacity(id) };
         if !(2..=65536).contains(&capacity) {
-            return Err("此显示器不支持软件色彩调节".into());
+            return Err(tr(
+                "此显示器不支持软件色彩调节",
+                "This display does not support software color adjustments",
+            )
+            .into());
         }
         let mut table = Self(std::array::from_fn(|_| vec![0.0; capacity as usize]));
         let [r, g, b] = &mut table.0;
@@ -183,12 +224,19 @@ impl Table {
             )
         };
         if status != 0 || !(2..=capacity).contains(&count) {
-            return Err(format!("无法读取显示器色彩表（状态码 {status}）"));
+            return Err(tr_format!(
+                "无法读取显示器色彩表（状态码 {status}）",
+                "Could not read the display's gamma table (status {status})"
+            ));
         }
         for ch in &mut table.0 {
             ch.truncate(count as usize);
             if ch.iter().any(|v| !(0.0..=1.0).contains(v)) {
-                return Err("原色彩表超出可恢复范围，已取消修改".into());
+                return Err(tr(
+                    "原色彩表超出可恢复范围，已取消修改",
+                    "The original gamma table cannot be restored safely. No changes were made.",
+                )
+                .into());
             }
         }
         Ok(table)
@@ -196,14 +244,21 @@ impl Table {
 
     fn write(&self, id: u32, target: Identity) -> Result<(), String> {
         if identity(id)? != target {
-            return Err("显示器已更换，请刷新后重试".into());
+            return Err(tr(
+                "显示器已更换，请刷新后重试",
+                "The display has changed. Refresh the list and try again.",
+            )
+            .into());
         }
         let [r, g, b] = &self.0;
         let status = unsafe {
             CGSetDisplayTransferByTable(id, r.len() as u32, r.as_ptr(), g.as_ptr(), b.as_ptr())
         };
         if status != 0 {
-            return Err(format!("无法设置显示器色彩表（状态码 {status}）"));
+            return Err(tr_format!(
+                "无法设置显示器色彩表（状态码 {status}）",
+                "Could not set the display's gamma table (status {status})"
+            ));
         }
         Ok(())
     }

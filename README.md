@@ -11,7 +11,7 @@
   Adjust brightness, arrange displays, and switch between extended and mirrored desktops from the Mac menu bar.
 </p>
 <p align="center">
-  <strong>Apple Silicon · macOS 14+ · 简体中文界面 / Chinese UI</strong>
+  <strong>Apple Silicon · macOS 14+ · 简体中文 / English</strong>
 </p>
 <p align="center">
   <a href="https://github.com/minLaoGe/LumaDesk/releases/latest/download/LumaDesk-macOS-arm64.zip"><strong>下载 Mac 版 / Download for Mac</strong></a>　·　
@@ -34,6 +34,8 @@
 1. 从 [GitHub Releases](https://github.com/minLaoGe/LumaDesk/releases/latest) 下载 **LumaDesk-macOS-arm64.zip**。安装包适用于 Apple 芯片 Mac，无需安装 Rust 或 Node.js。
 2. 解压，把 `LumaDesk.app` 拖到“应用程序”文件夹。升级时先退出旧版，再替换原应用。
 3. 双击打开，点菜单栏的显示器图标。关闭主窗口后仍可使用菜单栏，按 ⌘Q 完全退出。
+
+**切换语言**　从 v0.7.0 起，LumaDesk 支持简体中文和英文，默认跟随系统。按 **⌘,** 打开设置，在顶部的 **Language / 语言** 选择 **跟随系统**、**简体中文** 或 **English**。选择立即生效，下次启动时保留。系统对话框和硬件设备名称保留原语言。[查看设置界面](docs/guide.md#界面语言)
 
 > **首次打开**　当前版本使用本地临时签名，未经 Apple 公证。macOS 可能提示无法验证开发者。请先确认下载来源，阅读 [Apple 安全提示](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)，也可以选择[从源码构建](docs/development.md#构建与验证)。
 

@@ -1,6 +1,7 @@
 use crate::color::Colors;
 use crate::controls::{self, Library, Tone};
 use crate::display::{self, Display, Mode};
+use crate::i18n::{tr, tr_format};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -34,15 +35,23 @@ impl Preview {
         // Never overwrite changes from System Settings, a newly attached screen,
         // or a second display utility during the confirmation interval.
         if !same_target()? {
-            return Err("当前模式已改变，已保留其他程序的设置".into());
+            return Err(tr(
+                "当前模式已改变，已保留其他程序的设置",
+                "The mode changed in another app. Its settings have been preserved.",
+            )
+            .into());
         }
         if !keep {
             return set(self.id, self.old);
         }
         if let Err(reason) = set(self.id, self.new) {
             if same_target()? {
-                set(self.id, self.old)
-                    .map_err(|restore| format!("{reason}。还原失败，{restore}"))?;
+                set(self.id, self.old).map_err(|restore| {
+                    tr_format!(
+                        "{reason}。还原失败，{restore}",
+                        "{reason} — could not restore the previous mode ({restore})"
+                    )
+                })?;
             }
             return Err(reason);
         }
@@ -64,32 +73,38 @@ pub fn device(d: &Display, full: bool) -> Value {
     out
 }
 fn lookup<'a>(screens: &'a [Display], id: u32, uuid: &str) -> Result<&'a Display, String> {
-    screens
-        .iter()
-        .find(|d| d.id == id && d.uuid == uuid)
-        .ok_or("显示器已变更，请刷新列表后重试".into())
+    screens.iter().find(|d| d.id == id && d.uuid == uuid).ok_or(
+        tr(
+            "显示器已变更，请刷新列表后重试",
+            "The display has changed. Refresh the list and try again.",
+        )
+        .into(),
+    )
 }
 fn param<T: DeserializeOwned>(v: &Value, key: &str) -> Result<T, String> {
     serde_json::from_value(
         v.get(key)
             .cloned()
-            .ok_or_else(|| format!("缺少参数 {key}"))?,
+            .ok_or_else(|| tr_format!("缺少参数 {key}", "Missing parameter {key}"))?,
     )
-    .map_err(|_| format!("参数 {key} 无效"))
+    .map_err(|_| tr_format!("参数 {key} 无效", "Invalid value for {key}"))
 }
 
 // A drag uses the coordinate space shown when the gesture began. Do not
 // silently reinterpret it after a hotplug, rotation or change of primary.
 fn verify_drag(v: &Value, screens: &[Display]) -> Result<(), String> {
-    const STALE: &str = "显示器连接或排列已变化，请刷新后重新拖动";
-    let rows = v.get("screens").and_then(Value::as_array).ok_or(STALE)?;
+    let stale = tr(
+        "显示器连接或排列已变化，请刷新后重新拖动",
+        "The display connections or layout have changed. Refresh and drag again.",
+    );
+    let rows = v.get("screens").and_then(Value::as_array).ok_or(stale)?;
     if rows.len() != screens.len() || rows.is_empty() {
-        return Err(STALE.into());
+        return Err(stale.into());
     }
     let mut seen = HashSet::new();
     for row in rows {
         let id = param(row, "id")?;
-        let screen = lookup(screens, id, row["uuid"].as_str().ok_or(STALE)?)?;
+        let screen = lookup(screens, id, row["uuid"].as_str().ok_or(stale)?)?;
         if !seen.insert(id)
             || param::<i32>(row, "x")? != screen.x
             || param::<i32>(row, "y")? != screen.y
@@ -98,7 +113,7 @@ fn verify_drag(v: &Value, screens: &[Display]) -> Result<(), String> {
             || param::<bool>(row, "main")? != screen.main
             || param::<Option<u32>>(row, "mirror")? != screen.mirror
         {
-            return Err(STALE.into());
+            return Err(stale.into());
         }
     }
     Ok(())
@@ -115,10 +130,10 @@ fn mirror_source(
     ) {
         (None, None) => Ok(None),
         (Some(_), Some(_)) if virtual_target => {
-            Err("虚拟屏只能作为镜像源，请选择实体屏显示副本".into())
+            Err(tr("虚拟屏只能作为镜像源，请选择实体屏显示副本", "A virtual display can only be the source. Choose a physical display for the mirrored image.").into())
         }
         (Some(id), Some(uuid)) => Ok(Some(lookup(screens, id, &uuid)?.id)),
-        _ => Err("镜像源标识不完整，请重新选择".into()),
+        _ => Err(tr("镜像源标识不完整，请重新选择", "The mirroring source ID is incomplete. Select the source again.").into()),
     }
 }
 
@@ -130,7 +145,7 @@ fn virtual_size(w: u32, h: u32, dpi: bool) -> Result<(), String> {
         || h * scale > 7680
         || w * h * scale * scale > 33_177_600
     {
-        return Err("请使用 480 × 320 至 6016 × 6016 范围内的尺寸，渲染像素总数不得超过 8K，单边最多 7680 像素".into());
+        return Err(tr("请使用 480 × 320 至 6016 × 6016 范围内的尺寸，渲染像素总数不得超过 8K，单边最多 7680 像素", "Choose a size from 480 × 320 to 6016 × 6016. The rendered image must fit within the 8K pixel count and 7680 pixels per side.").into());
     }
     Ok(())
 }
@@ -162,8 +177,15 @@ impl Engine {
             .is_some_and(|p| p.deadline <= Instant::now())
         {
             self.notice = Some(match self.finish(false) {
-                Ok(()) => "试用结束，已请求恢复原模式".into(),
-                Err(e) => format!("无法自动还原，请检查系统显示设置。{e}"),
+                Ok(()) => tr(
+                    "试用结束，已请求恢复原模式",
+                    "Preview ended. LumaDesk asked macOS to restore the previous mode.",
+                )
+                .into(),
+                Err(e) => tr_format!(
+                    "无法自动还原，请检查系统显示设置。{e}",
+                    "Automatic restore failed. Check System Settings → Displays. {e}"
+                ),
             });
         }
     }
@@ -194,7 +216,9 @@ impl Engine {
         )
     }
     fn operate(&mut self, v: &Value) -> Result<Value, String> {
-        let op = v["op"].as_str().ok_or("缺少操作")?;
+        let op = v["op"]
+            .as_str()
+            .ok_or(tr("缺少操作", "Missing operation"))?;
         self.timeout();
         match op {
             "previewStartup" => {
@@ -236,11 +260,19 @@ impl Engine {
             _ => {}
         }
         if self.trial.is_some() && !matches!(op, "inspect" | "select") {
-            return Err("请先确认或还原正在试用的显示模式".into());
+            return Err(tr(
+                "请先确认或还原正在试用的显示模式",
+                "Keep or revert the display mode preview first",
+            )
+            .into());
         }
         if op == "reconnect" {
-            self.power
-                .reconnect(param(v, "id")?, v["uuid"].as_str().ok_or("缺少副屏标识")?)?;
+            self.power.reconnect(
+                param(v, "id")?,
+                v["uuid"]
+                    .as_str()
+                    .ok_or(tr("缺少副屏标识", "Missing secondary display ID"))?,
+            )?;
             return Ok(Value::Null);
         }
         if op == "virtual" {
@@ -249,7 +281,11 @@ impl Engine {
             let dpi = param(v, "retina")?;
             virtual_size(w, h, dpi)?;
             if self.owned.len() >= 8 {
-                return Err("最多同时创建 8 台虚拟屏".into());
+                return Err(tr(
+                    "最多同时创建 8 台虚拟屏",
+                    "You can create up to eight virtual displays at a time",
+                )
+                .into());
             }
             self.sequence += 1;
             let serial = std::process::id()
@@ -257,20 +293,29 @@ impl Engine {
                 .wrapping_add(self.sequence);
             let id = unsafe { ld_create_virtual(w, h, dpi, serial) };
             if id == 0 {
-                return Err("系统未能创建虚拟显示器，请尝试更低分辨率".into());
+                return Err(tr(
+                    "系统未能创建虚拟显示器，请尝试更低分辨率",
+                    "macOS could not create the virtual display. Try a lower resolution.",
+                )
+                .into());
             }
             self.owned.insert(id);
             return Ok(json!(id));
         }
         let screens = display::list()?;
         let d = if op == "step" {
-            let (id, uuid) = self.selected.as_ref().ok_or("请先选择一台显示器")?;
+            let (id, uuid) = self
+                .selected
+                .as_ref()
+                .ok_or(tr("请先选择一台显示器", "Select a display first"))?;
             lookup(&screens, *id, uuid)?
         } else {
             lookup(
                 &screens,
                 param(v, "id")?,
-                v["uuid"].as_str().ok_or("缺少显示器标识")?,
+                v["uuid"]
+                    .as_str()
+                    .ok_or(tr("缺少显示器标识", "Missing display ID"))?,
             )?
         };
         let id = d.id;
@@ -290,13 +335,19 @@ impl Engine {
             "edid" if !d.builtin && !virt => return Ok(json!(crate::ddc::edid(id)?)),
             "hardware" | "step" => {
                 if virt {
-                    return Err("虚拟显示器没有硬件控制".into());
+                    return Err(tr(
+                        "虚拟显示器没有硬件控制",
+                        "Virtual displays have no hardware controls",
+                    )
+                    .into());
                 }
-                let key = v["key"].as_str().ok_or("未指定控制项")?;
+                let key = v["key"]
+                    .as_str()
+                    .ok_or(tr("未指定控制项", "No control selected"))?;
                 let val = if op == "step" {
                     let delta: i16 = param(v, "delta")?;
                     if ![-5, 5].contains(&delta) {
-                        return Err("无效步长".into());
+                        return Err(tr("无效步长", "Invalid adjustment step").into());
                     }
                     controls::step(d, key, delta)?
                 } else {
@@ -311,7 +362,7 @@ impl Engine {
                         .filter(|x| x.id != id && !self.owned.contains(&x.id))
                     {
                         if let Err(e) = controls::set(other, "brightness", val) {
-                            errors.push(format!("{}：{e}", other.name));
+                            errors.push(tr_format!("{}：{e}", "{} — {e}", other.name));
                         }
                     }
                 }
@@ -327,7 +378,9 @@ impl Engine {
                     .as_ref()
                     .is_some_and(|label| label.is_empty() || label.len() > 4096)
                 {
-                    return Err("请选择有效的颜色描述文件".into());
+                    return Err(
+                        tr("请选择有效的颜色描述文件", "Select a valid color profile").into(),
+                    );
                 }
                 // Temporary curves belong to the old ICC calibration.
                 self.colors.reset(id)?;
@@ -346,7 +399,9 @@ impl Engine {
                     return Ok(self.status());
                 }
                 if !d.modes.iter().any(|m| m.id == new) {
-                    return Err("显示模式已失效".into());
+                    return Err(
+                        tr("显示模式已失效", "This display mode is no longer available").into(),
+                    );
                 }
                 display::preview_mode(id, new)?;
                 self.trial = Some(Preview {
@@ -379,7 +434,11 @@ impl Engine {
                 let mut lib = Library::load()?;
                 if op == "favorite" {
                     let mid: u32 = param(v, "mode")?;
-                    let m = d.modes.iter().find(|m| m.id == mid).ok_or("无效模式")?;
+                    let m = d
+                        .modes
+                        .iter()
+                        .find(|m| m.id == mid)
+                        .ok_or(tr("无效模式", "Invalid display mode"))?;
                     let key = param::<String>(&mode(m), "key")?;
                     let f = lib.favorites.entry(d.uuid.clone()).or_default();
                     if f.contains(&key) {
@@ -393,7 +452,11 @@ impl Engine {
                         || name.chars().count() > 24
                         || name.chars().any(char::is_control)
                     {
-                        return Err("请输入 1–24 个字符的名称".into());
+                        return Err(tr(
+                            "请输入 1–24 个字符的名称",
+                            "Enter a name with 1 to 24 characters",
+                        )
+                        .into());
                     }
                     if op == "delete" {
                         lib.presets.remove(name);
@@ -406,7 +469,7 @@ impl Engine {
                 lib.save()?;
                 return Ok(json!(lib));
             }
-            _ => return Err("不支持的操作".into()),
+            _ => return Err(tr("不支持的操作", "Unsupported operation").into()),
         }
         Ok(Value::Null)
     }

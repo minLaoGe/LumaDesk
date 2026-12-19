@@ -2,6 +2,7 @@
 //! Preview a mode with an app-scoped Quartz transaction. Confirm or revert it
 //! by committing the new or original mode for the current login session.
 
+use crate::i18n::{tr, tr_format};
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr::{null, null_mut};
 
@@ -152,9 +153,9 @@ fn identity(id: u32, builtin: bool) -> (String, String) {
             .and_then(|dict| cf_text(CFDictionaryGetValue(dict.0, kColorSyncDeviceDescription)))
             .unwrap_or_else(|| {
                 if builtin {
-                    "内建显示器".into()
+                    tr("内建显示器", "Built-in display").into()
                 } else {
-                    format!("显示器 {id}")
+                    tr_format!("显示器 {id}", "Display {id}")
                 }
             });
         (key, name)
@@ -188,10 +189,18 @@ impl Modes {
                 null(),
                 null(),
             ))
-            .ok_or("无法创建显示模式选项")?;
+            .ok_or(tr(
+                "无法创建显示模式选项",
+                "Could not create display mode options",
+            ))?;
             Owned::new(CGDisplayCopyAllDisplayModes(id, options.0))
                 .map(|array| Self { array })
-                .ok_or_else(|| format!("无法读取显示器 {id} 的可用模式"))
+                .ok_or_else(|| {
+                    tr_format!(
+                        "无法读取显示器 {id} 的可用模式",
+                        "Could not read available modes for display {id}"
+                    )
+                })
         }
     }
 
@@ -213,7 +222,10 @@ fn check(code: i32, action: &str) -> Result<(), String> {
     if code == 0 {
         Ok(())
     } else {
-        Err(format!("{action}失败（CoreGraphics {code}）"))
+        Err(tr_format!(
+            "{action}失败（CoreGraphics {code}）",
+            "Could not {action} (CoreGraphics error {code})"
+        ))
     }
 }
 
@@ -222,7 +234,7 @@ fn online_ids() -> Result<Vec<u32>, String> {
     unsafe {
         check(
             CGGetOnlineDisplayList(0, null_mut(), &mut count),
-            "获取显示器数量",
+            tr("获取显示器数量", "count the connected displays"),
         )?;
         if count == 0 {
             return Ok(Vec::new());
@@ -230,7 +242,7 @@ fn online_ids() -> Result<Vec<u32>, String> {
         let mut ids = vec![0; count as usize];
         check(
             CGGetOnlineDisplayList(count, ids.as_mut_ptr(), &mut count),
-            "读取显示器列表",
+            tr("读取显示器列表", "list the connected displays"),
         )?;
         ids.truncate(count as usize);
         Ok(ids)
@@ -265,7 +277,12 @@ fn snapshot(id: u32) -> Result<Display, String> {
                     Owned::new(CGDisplayCopyDisplayMode(source))
                 }
             })
-            .ok_or_else(|| format!("无法读取 {name} 的当前模式，请刷新显示器列表"))?;
+            .ok_or_else(|| {
+                tr_format!(
+                    "无法读取 {name} 的当前模式，请刷新显示器列表",
+                    "Could not read the current mode for {name}. Refresh the display list."
+                )
+            })?;
         describe(mode.0)
     };
     let mut modes: Vec<_> = match Modes::get(id) {
@@ -317,9 +334,16 @@ enum Scope {
 fn configure(scope: Scope, stage: impl FnOnce(Config) -> Result<(), String>) -> Result<(), String> {
     let mut config = null_mut();
     unsafe {
-        check(CGBeginDisplayConfiguration(&mut config), "开始显示配置")?;
+        check(
+            CGBeginDisplayConfiguration(&mut config),
+            tr("开始显示配置", "start display configuration"),
+        )?;
         if config.is_null() {
-            return Err("系统未返回显示配置".into());
+            return Err(tr(
+                "系统未返回显示配置",
+                "macOS did not return a display configuration",
+            )
+            .into());
         }
         if let Err(error) = stage(config) {
             CGCancelDisplayConfiguration(config);
@@ -328,22 +352,28 @@ fn configure(scope: Scope, stage: impl FnOnce(Config) -> Result<(), String>) -> 
         // Complete consumes the configuration whether it succeeds or fails.
         check(
             CGCompleteDisplayConfiguration(config, scope as u32),
-            "应用显示配置",
+            tr("应用显示配置", "apply the display configuration"),
         )
     }
 }
 
 fn find(views: &[Display], id: u32) -> Result<&Display, String> {
-    views
-        .iter()
-        .find(|d| d.id == id && id != 0)
-        .ok_or_else(|| format!("显示器 {id} 不在线，请刷新显示器列表"))
+    views.iter().find(|d| d.id == id && id != 0).ok_or_else(|| {
+        tr_format!(
+            "显示器 {id} 不在线，请刷新显示器列表",
+            "Display {id} is offline. Refresh the display list."
+        )
+    })
 }
 
 fn independent(views: &[Display], id: u32) -> Result<&Display, String> {
     let display = find(views, id)?;
     if display.mirror.is_some() {
-        return Err("请先解除此显示器的镜像".into());
+        return Err(tr(
+            "请先解除此显示器的镜像",
+            "Stop mirroring this display first",
+        )
+        .into());
     }
     Ok(display)
 }
@@ -367,16 +397,25 @@ fn apply_mode(id: u32, mode: u32, scope: Scope) -> Result<(), String> {
             .desktop_modes()
             .any(|(_, m)| m.id == display.current.id)
     {
-        return Err("原显示模式无法安全还原，请刷新列表后再试".into());
+        return Err(tr(
+            "原显示模式无法安全还原，请刷新列表后再试",
+            "The original display mode cannot be restored safely. Refresh the list and try again.",
+        )
+        .into());
     }
     let (raw, _) = modes
         .desktop_modes()
         .find(|(_, m)| m.id == mode)
-        .ok_or_else(|| format!("显示器 {id} 不支持模式 {mode}，请刷新列表"))?;
+        .ok_or_else(|| {
+            tr_format!(
+                "显示器 {id} 不支持模式 {mode}，请刷新列表",
+                "Display {id} does not support mode {mode}. Refresh the list."
+            )
+        })?;
     configure(scope, |config| unsafe {
         check(
             CGConfigureDisplayWithDisplayMode(config, id, raw, null()),
-            "设置显示模式",
+            tr("设置显示模式", "set the display mode"),
         )
     })
 }
@@ -387,8 +426,14 @@ fn translated_origins(views: &[Display], id: u32) -> Result<Vec<(u32, i32, i32)>
         .iter()
         .filter(|d| d.mirror.is_none())
         .map(|d| {
-            let x = d.x.checked_sub(origin.x).ok_or("横坐标超出范围")?;
-            let y = d.y.checked_sub(origin.y).ok_or("纵坐标超出范围")?;
+            let x = d.x.checked_sub(origin.x).ok_or(tr(
+                "横坐标超出范围",
+                "The horizontal position is out of range",
+            ))?;
+            let y = d.y.checked_sub(origin.y).ok_or(tr(
+                "纵坐标超出范围",
+                "The vertical position is out of range",
+            ))?;
             Ok((d.id, x, y))
         })
         .collect()
@@ -426,13 +471,17 @@ fn stage_origins(
 ) -> Result<(), String> {
     // Check again inside the transaction, before staging even the first move.
     if !layout_unchanged(before, &list()?) {
-        return Err("显示器连接或排列已变化，请刷新后重试".into());
+        return Err(tr(
+            "显示器连接或排列已变化，请刷新后重试",
+            "The display connections or layout have changed. Refresh and try again.",
+        )
+        .into());
     }
     // Quartz silently breaks mirroring when a follower's origin is set.
     for &(screen, x, y) in origins {
         check(
             unsafe { CGConfigureDisplayOrigin(config, screen, x, y) },
-            "设置显示器排列",
+            tr("设置显示器排列", "apply the display layout"),
         )?;
     }
     Ok(())
@@ -445,7 +494,11 @@ pub fn set_main(d: &Display) -> Result<(), String> {
     let views = list()?;
     let current = independent(&views, d.id)?;
     if !same_geometry(d, current) {
-        return Err("目标显示器或排列已变化，请重新选择主屏".into());
+        return Err(tr(
+            "目标显示器或排列已变化，请重新选择主屏",
+            "The target display or layout has changed. Select the main display again.",
+        )
+        .into());
     }
     if current.main {
         return Ok(());
@@ -465,7 +518,7 @@ pub fn set_main(d: &Display) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err("macOS 尚未将所选显示器设为主屏，请刷新显示器列表后重试".into())
+    Err(tr("macOS 尚未将所选显示器设为主屏，请刷新显示器列表后重试", "macOS has not made the selected display the main one. Refresh the display list and try again.").into())
 }
 
 pub fn move_to(views: &[Display], id: u32, x: i32, y: i32) -> Result<(), String> {
@@ -483,13 +536,17 @@ fn validate_origin(views: &[Display], id: u32, x: i32, y: i32) -> Result<bool, S
         return Ok(false);
     }
     if screen.main || (x, y) == (0, 0) {
-        return Err("主显示器的原点固定为 (0, 0)，请移动副屏或更换主屏".into());
+        return Err(tr("主显示器的原点固定为 (0, 0)，请移动副屏或更换主屏", "The main display stays at (0, 0). Move a secondary display or choose a different main display.").into());
     }
     // Accept arbitrary alignments. Quartz closes gaps and resolves overlaps.
     let span_x: i64 = views.iter().map(|d| i64::from(d.width)).sum();
     let span_y: i64 = views.iter().map(|d| i64::from(d.height)).sum();
     if i64::from(x).abs() > span_x || i64::from(y).abs() > span_y {
-        return Err("坐标超出当前桌面可排列范围".into());
+        return Err(tr(
+            "坐标超出当前桌面可排列范围",
+            "This position is outside the available desktop area",
+        )
+        .into());
     }
     Ok(true)
 }
@@ -514,7 +571,11 @@ fn drag_origins(views: &[Display], id: u32, x: i32, y: i32) -> Result<Vec<Origin
         let dx = overlap(x, target.width, other.x, other.width);
         let dy = overlap(y, target.height, other.y, other.height);
         if dx > 0 && dy > 0 {
-            return Err("显示器不能重叠，请将边缘对齐".into());
+            return Err(tr(
+                "显示器不能重叠，请将边缘对齐",
+                "Displays cannot overlap. Align their edges.",
+            )
+            .into());
         }
         attached |= (dx == 0 && dy > 0) || (dy == 0 && dx > 0);
         if target.main {
@@ -522,13 +583,23 @@ fn drag_origins(views: &[Display], id: u32, x: i32, y: i32) -> Result<Vec<Origin
             // the primary at (0, 0) and every other independent pair intact.
             origins.push((
                 other.id,
-                other.x.checked_sub(x).ok_or("横坐标超出范围")?,
-                other.y.checked_sub(y).ok_or("纵坐标超出范围")?,
+                other.x.checked_sub(x).ok_or(tr(
+                    "横坐标超出范围",
+                    "The horizontal position is out of range",
+                ))?,
+                other.y.checked_sub(y).ok_or(tr(
+                    "纵坐标超出范围",
+                    "The vertical position is out of range",
+                ))?,
             ));
         }
     }
     if !attached {
-        return Err("请将屏幕边缘贴到另一台独立显示器上".into());
+        return Err(tr(
+            "请将屏幕边缘贴到另一台独立显示器上",
+            "Place this display against the edge of another independent display",
+        )
+        .into());
     }
     if !target.main {
         origins.push((id, x, y));
@@ -580,7 +651,7 @@ pub fn arrange(views: &[Display], id: u32, x: i32, y: i32) -> Result<(), String>
     })?;
     wait_for_layout(
         |now| arranged(views, now, &origins),
-        "macOS 返回的排列与拖动位置不一致，请刷新后检查屏幕边缘是否相接",
+        tr("macOS 返回的排列与拖动位置不一致，请刷新后检查屏幕边缘是否相接", "The layout reported by macOS differs from your drop position. Refresh and check that the display edges touch."),
     )
 }
 
@@ -588,17 +659,25 @@ fn validate_mirror(views: &[Display], id: u32, source: Option<u32>) -> Result<bo
     let target = find(views, id)?;
     if let Some(other) = source {
         if target.main {
-            return Err("主屏不能跟随其他显示器，请先更换主屏".into());
+            return Err(tr("主屏不能跟随其他显示器，请先更换主屏", "The main display cannot mirror another display. Choose a different main display first.").into());
         }
         if id == other {
-            return Err("不能镜像同一台显示器".into());
+            return Err(tr("不能镜像同一台显示器", "A display cannot mirror itself").into());
         }
         independent(views, other)?;
         if views.iter().any(|d| d.mirror == Some(id)) {
-            return Err("此显示器正作为镜像源，请先解除已有镜像".into());
+            return Err(tr(
+                "此显示器正作为镜像源，请先解除已有镜像",
+                "This display is already a mirroring source. Stop mirroring first.",
+            )
+            .into());
         }
     } else if views.iter().any(|d| d.mirror == Some(id)) {
-        return Err("请在显示副本的屏幕上切回扩展模式".into());
+        return Err(tr(
+            "请在显示副本的屏幕上切回扩展模式",
+            "Switch back to extended mode on the display showing the mirrored image",
+        )
+        .into());
     }
     Ok(target.mirror != source)
 }
@@ -639,14 +718,18 @@ fn stage_mirror(
     source: Option<u32>,
 ) -> Result<(), String> {
     if !layout_unchanged(before, &list()?) {
-        return Err("显示器连接或排列已变化，请重新选择镜像源".into());
+        return Err(tr(
+            "显示器连接或排列已变化，请重新选择镜像源",
+            "The display connections or layout have changed. Select the mirroring source again.",
+        )
+        .into());
     }
     if source.is_some() && virtual_follower(id) {
-        return Err("虚拟屏只能作为镜像源，请选择实体屏显示副本".into());
+        return Err(tr("虚拟屏只能作为镜像源，请选择实体屏显示副本", "A virtual display can only be the source. Choose a physical display for the mirrored image.").into());
     }
     check(
         unsafe { CGConfigureDisplayMirrorOfDisplay(config, id, source.unwrap_or(0)) },
-        "切换镜像",
+        tr("切换镜像", "change display mirroring"),
     )
 }
 
@@ -677,7 +760,10 @@ pub fn mirror(views: &[Display], id: u32, source: Option<u32>) -> Result<(), Str
     })?;
     wait_for_layout(
         |now| mirror_applied(views, now, id, source),
-        "未能确认显示器的镜像状态，请刷新后检查实际设置",
+        tr(
+            "未能确认显示器的镜像状态，请刷新后检查实际设置",
+            "Could not confirm the mirroring status. Refresh and check the display settings.",
+        ),
     )
 }
 

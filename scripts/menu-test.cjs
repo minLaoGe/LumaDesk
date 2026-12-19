@@ -238,27 +238,31 @@ async function run(browser) {
   };
   const checkWidth = async () => {
     const overflow = await page.evaluate(() => {
-      const els = document.querySelectorAll('[data-screen], button, input, select');
+      const els = document.querySelectorAll('[data-screen], button, input, select, .spec, output');
       return [...els].filter((el) => {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && (r.left < -1 || r.right > innerWidth + 1);
+        const clipped = el.matches('.row, .spec') &&
+          (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+        return r.width > 0 && (r.left < -1 || r.right > innerWidth + 1 || clipped);
       }).map((el) => el.outerHTML.slice(0, 100));
     });
     assert.deepEqual(overflow, [], 'controls outside menu width');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   };
-  const screenshot = async (scheme, name = scheme) => {
+  const screenshot = async (scheme, name = 'test-' + scheme) => {
     await page.emulateMedia({ colorScheme: scheme });
     await page.mouse.move(0, 0);
     await page.evaluate(() => document.fonts.ready);
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-    await eventually(() => last('size'), 'missing native size');
-    const height = Math.ceil(last('size').height);
+    // The resize message may still be in flight after the last animation frame.
+    const height = Math.ceil((await page.locator('#popup').boundingBox()).height);
+    await eventually(() => last('size')?.height === height, 'native size did not match the rendered menu');
     assert.ok(height < 1600);
-    assert.equal(height, Math.ceil((await page.locator('#popup').boundingBox()).height));
+    assert.equal(height, Math.ceil(last('size').height));
     await page.setViewportSize({ width: menuWidth, height });
     await checkWidth();
-    await page.screenshot({ path: path.join(output, 'menu-test-' + name + '.png'), animations: 'disabled' });
+    await page.screenshot({ path: path.join(output, 'menu-' + name + '.png'), animations: 'disabled' });
+    return height;
   };
   const adjust = async (d, key, fail = false) => {
     const input = slider(d, key);
@@ -294,7 +298,7 @@ async function run(browser) {
     await screenshot('light');
     await action('map').click();
     await page.locator('#diagram').waitFor();
-    await screenshot('light', 'map');
+    const mapHeight = await screenshot('light', 'test-map');
     await action('map').click();
     await open(internal);
     await expanded(external);
@@ -306,8 +310,77 @@ async function run(browser) {
     await moreControls(external);
     await slider(external, 'volume').waitFor();
     await slider(external, 'contrast').waitFor();
-    await screenshot('dark');
+    const darkHeight = await screenshot('dark');
     passed('主屏置顶和电源保护、各卡片独立展开与收起、明暗菜单宽度');
+
+    // Reload the existing popover so that open cards and drawers survive a language change.
+    const locale = () => page.locator('html').getAttribute('lang');
+    const title = (d) => action('expand', d).getAttribute('title');
+    const noChinese = async () => {
+      assert.doesNotMatch(await page.locator('#popup').innerHTML(), /\p{Script=Han}/u);
+    };
+    assert.equal(await locale(), 'zh-Hans', 'legacy settings should default to Chinese');
+    assert.equal(await title(internal), '内建显示器');
+    Object.assign(desk.prefs, { language: 'system', locale: 'en' });
+    await reload();
+    assert.equal(await locale(), 'en');
+    assert.equal(await title(external), external.name);
+    assert.equal(await title(internal), 'Built-in Display');
+    assert.equal(await card(external).locator('strong').getAttribute('aria-label'), 'Main Display');
+    assert.equal(await action('tools').innerText(), 'Tools');
+    assert.equal(await action('awake').innerText(), 'Keep Displays Awake');
+    assert.equal(await action('more').getAttribute('aria-label'), 'More Options');
+    assert.match(await action('power', external).getAttribute('title'), /main display/);
+    assert.equal(await action('power', internal).getAttribute('aria-label'), 'Turn off Built-in Display');
+    for (const key of ['brightness', 'contrast', 'volume', 'resolution']) {
+      const label = key[0].toUpperCase() + key.slice(1);
+      assert.equal(await slider(external, key).getAttribute('aria-label'), external.name + ' · ' + label);
+    }
+    const modeSlider = slider(external, 'resolution');
+    assert.equal(await modeSlider.getAttribute('aria-valuetext'), '1920×1080 · HiDPI');
+    assert.match(await modeSlider.locator('..').locator('..').getAttribute('title'), /15 seconds/);
+    await noChinese();
+    assert.equal(await screenshot('dark', 'en-dark'), darkHeight);
+    await action('more-controls', external).click();
+    await action('map').click();
+    const map = page.locator('#diagram');
+    assert.equal(await map.getAttribute('aria-label'), 'Drag to arrange displays');
+    for (const [d, name] of [[internal, 'Built-in Display'], [external, external.name]]) {
+      const tile = map.locator('[data-tile="' + d.id + '"]');
+      assert.equal(await tile.innerText(), name);
+      assert.equal(await tile.getAttribute('title'), name);
+    }
+    await noChinese();
+    assert.equal(await screenshot('light', 'en-map'), mapHeight);
+    await action('mirror').click();
+    await moreTools('hotkeys');
+    assert.equal(await action('extend').innerText(), 'Extend');
+    assert.equal(await action('duplicate').innerText(), 'Mirror');
+    assert.equal(await action('reconnect-all').innerText(), 'Reconnect All Displays');
+    await checkWidth();
+    await noChinese();
+    const originalName = external.name;
+    external.name = '办公屏 & ' + originalName;
+    desk.trial.remaining = 8000;
+    await reload();
+    await status('Confirm or revert');
+    assert.equal(await title(external), external.name, 'device names must stay untranslated');
+    desk.trial.remaining = null;
+    Object.assign(desk.prefs, { language: 'zh-Hans', locale: 'zh-Hans' });
+    await reload();
+    assert.equal(await locale(), 'zh-Hans');
+    assert.equal(await title(external), external.name);
+    assert.equal(await title(internal), '内建显示器');
+    assert.equal(await action('tools').innerText(), '工具');
+    assert.equal(await action('duplicate').innerText(), '复制（镜像）');
+    assert.equal(await action('more').getAttribute('aria-label'), '更多选项');
+    assert.equal(await page.locator('#status').innerText(), '', 'old status after language change');
+    external.name = originalName;
+    await reload();
+    await action('more').click();
+    await action('mirror').click();
+    await moreControls(external);
+    passed('中英切换与恢复、菜单标题、设备原名、图块、辅助文字、明暗布局与尺寸');
 
     await adjust(external, 'contrast');
     await adjust(external, 'volume');

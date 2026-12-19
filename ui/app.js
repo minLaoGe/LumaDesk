@@ -63,10 +63,14 @@ function hero(laptop) {
 
 const neutral = { dim: 100, kelvin: 6500, rgb: [100, 100, 100] };
 const favorites = [
-  ['原色', neutral, 'linear-gradient(140deg,#e8f6f9,#aabbd1)'],
-  ['阅读', { ...neutral, kelvin: 4900 }, 'linear-gradient(140deg,#ffebba,#edb575)'],
-  ['夜间', { ...neutral, kelvin: 3500, dim: 68 }, 'linear-gradient(140deg,#f5b096,#955b8a)'],
-  ['冷白', { ...neutral, kelvin: 7900 }, 'linear-gradient(140deg,#afdfed,#548bcb)'],
+  [() => tr('原色', 'Original'), neutral, 'linear-gradient(140deg,#e8f6f9,#aabbd1)'],
+  [() => tr('阅读', 'Reading'), { ...neutral, kelvin: 4900 }, 'linear-gradient(140deg,#ffebba,#edb575)'],
+  [
+    () => tr('夜间', 'Night'),
+    { ...neutral, kelvin: 3500, dim: 68 },
+    'linear-gradient(140deg,#f5b096,#955b8a)',
+  ],
+  [() => tr('冷白', 'Cool'), { ...neutral, kelvin: 7900 }, 'linear-gradient(140deg,#afdfed,#548bcb)'],
 ];
 const inputs = {
   1: 'VGA',
@@ -78,19 +82,37 @@ const inputs = {
   27: 'USB-C',
 };
 let state = { displays: [], library: { presets: {}, favorites: {} } },
-  system = {},
+  system = { locale: document.documentElement.lang === 'en' ? 'en' : 'zh-Hans' },
   d = null,
   hw = null;
 let tab = 'light',
-  page = document.body.dataset.start === 'arrange' ? 'arrange' : 'device',
+  page = ['arrange', 'settings'].includes(document.body.dataset.start)
+    ? document.body.dataset.start
+    : 'device',
   filter = 'all',
   query = '',
   scan = 0,
   ready = false,
   trialTimer = 0,
   noticeTimer = 0;
-const name = (x) => (x.builtin ? '内建显示器' : x.name);
-const rate = (m) => (m.hz ? `${m.hz} Hz` : '自动刷新率');
+function tr(zh, en) {
+  return system.locale === 'en' ? en : zh;
+}
+function setSystem(prefs) {
+  const oldLocale = system.locale;
+  system = prefs;
+  document.documentElement.lang = tr('zh-Hans', 'en');
+  if (oldLocale !== system.locale) {
+    layoutError = powerError = roleError = '';
+    clearTimeout(noticeTimer);
+    $('#toast').classList.remove('show');
+    $('#toast').textContent = '';
+    if (!dialog.open) dialog.replaceChildren();
+    menuKey = '';
+  }
+}
+const name = (x) => (x.builtin ? tr('内建显示器', 'Built-in Display') : x.name);
+const rate = (m) => (m.hz ? `${m.hz} Hz` : tr('自动刷新率', 'Automatic'));
 const dims = (m) => `${m.w} × ${m.h}`;
 const pixels = (m) => `${m.pw} × ${m.ph}`;
 const ref = (x) => ({ id: x.id, uuid: x.uuid });
@@ -107,7 +129,7 @@ function report(e) {
 async function cmd(op, params = {}) {
   let r = await window.webkit.messageHandlers.desk.postMessage({ op, ...params });
   if (typeof r === 'string') r = JSON.parse(r);
-  if (!r.ok) throw new Error(r.error || '操作失败');
+  if (!r.ok) throw new Error(r.error || tr('操作失败', 'Operation failed.'));
   return r.data;
 }
 function target(op, params = {}, screen = d) {
@@ -141,27 +163,33 @@ function secondaryState() {
   const on = online.includes(pick);
   let reason = '';
   if (!pick)
-    reason = screens.some((x) => x.virtual) ? '虚拟屏请在详细信息中移除' : '未检测到副屏，请检查连接';
+    reason = screens.some((x) => x.virtual)
+      ? tr('虚拟屏请在详细信息中移除', 'Remove virtual displays in Details.')
+      : tr('未检测到副屏，请检查连接', 'No secondary display. Check the connection.');
   else if (on) {
-    if (pick.mirror || screens.some((x) => x.mirror === pick.id)) reason = '切回扩展后可单独关闭副屏';
-    else if (!main) reason = '需要独立工作的实体主屏';
+    if (pick.mirror || screens.some((x) => x.mirror === pick.id))
+      reason = tr('切回扩展后可单独关闭副屏', 'Stop mirroring to turn off this display.');
+    else if (!main)
+      reason = tr('需要独立工作的实体主屏', 'An independent physical main display is required.');
     else reason = pick.offReason || '';
   }
   const label =
     switching === 'disconnect' || switching === 'reconnect'
       ? switching === 'disconnect'
-        ? '关闭中…'
-        : '打开中…'
+        ? tr('关闭中…', 'Turning off…')
+        : tr('打开中…', 'Turning on…')
       : !pick
-        ? '副屏'
+        ? tr('副屏', 'Secondary')
         : on
-          ? '副屏已开'
-          : '副屏已关';
+          ? tr('副屏已开', 'Secondary on')
+          : tr('副屏已关', 'Secondary off');
   return { items, pick, on, label, reason, enabled: !!pick && !reason && !switching && !trialTimer };
 }
 function syncSecondaryMenu() {
   const { pick, on, label, enabled } = secondaryState();
-  const title = pick ? `副屏 · ${name(pick)}${switching ? ' · ' + label : ''}` : '副屏 · 未检测到';
+  const title = pick
+    ? `${tr('副屏', 'Secondary')} · ${name(pick)}${switching ? ' · ' + label : ''}`
+    : tr('副屏 · 未检测到', 'Secondary · None detected');
   const key = JSON.stringify([title, on, enabled]);
   if (key === menuKey) return;
   menuKey = key;
@@ -195,27 +223,31 @@ function roleBar() {
     const rows = items
       .map((x) => {
         const duplicate = items.some((s) => s !== x && name(s) === name(x));
-        const suffix = !state.displays.includes(x) ? '已关' : x.mirror ? '镜像' : '';
+        const suffix = !state.displays.includes(x)
+          ? tr('已关', 'Off')
+          : x.mirror
+            ? tr('镜像', 'Mirrored')
+            : '';
         const text = name(x) + (duplicate ? ' · ' + x.id : '') + (suffix ? ' · ' + suffix : '');
         return `<option value="${esc(x.uuid)}" ${x === selected ? 'selected' : ''}>${esc(text)}</option>`;
       })
       .join('');
     return `<label class="role-field" for="${id}"><span>${label}</span>
-    <select id="${id}" aria-label="选择${label}" title="${esc(title)}" ${disabled ? 'disabled' : ''}>
-    ${selected ? '' : '<option value="" selected>未连接</option>'}${rows}</select></label>`;
+    <select id="${id}" aria-label="${tr(`选择${label}`, `Choose ${label.toLowerCase()} display`)}" title="${esc(title)}" ${disabled ? 'disabled' : ''}>
+    ${selected ? '' : `<option value="" selected>${tr('未连接', 'Not connected')}</option>`}${rows}</select></label>`;
   };
   const action = swap
-    ? '互换主屏和副屏，保留屏幕相对位置'
+    ? tr('互换主屏和副屏，保留屏幕相对位置', 'Swap the main and secondary displays without moving them')
     : !pick
-      ? '请连接另一台显示器'
+      ? tr('请连接另一台显示器', 'Connect another display')
       : !state.displays.includes(pick)
-        ? '先打开副屏再互换'
-        : '需要两台独立的实体显示器';
-  return `<section class="roles" aria-label="主副屏设置" aria-busy="${switching === 'main'}">
-    ${field('primary', '主屏', options, primary, '选择 macOS 主显示器')}
-    <button data-a="swap-roles" class="swap" aria-label="互换主副屏" title="${esc(action)}" ${swap ? '' : 'disabled'}>${icon('swap', 17)}${switching === 'main' ? '切换中…' : '互换'}</button>
-    ${field('secondary', '副屏', secondary, pick, secondary.includes(primary) ? '选择副屏，另一台会成为主屏' : '选择副屏开关控制的屏幕')}
-    ${roleError ? `<div class="role-error" role="alert">${esc(roleError)} <button data-a="refresh-roles" class="flat">重新检测</button></div>` : ''}
+        ? tr('先打开副屏再互换', 'Turn on the secondary display before swapping')
+        : tr('需要两台独立的实体显示器', 'Two independent physical displays are required');
+  return `<section class="roles" aria-label="${tr('主副屏设置', 'Main and secondary displays')}" aria-busy="${switching === 'main'}">
+    ${field('primary', tr('主屏', 'Main'), options, primary, tr('选择 macOS 主显示器', 'Choose the main display for macOS'))}
+    <button data-a="swap-roles" class="swap" aria-label="${tr('互换主副屏', 'Swap main and secondary displays')}" title="${esc(action)}" ${swap ? '' : 'disabled'}>${icon('swap', 17)}${switching === 'main' ? tr('切换中…', 'Swapping…') : tr('互换', 'Swap')}</button>
+    ${field('secondary', tr('副屏', 'Secondary'), secondary, pick, secondary.includes(primary) ? tr('选择副屏，另一台会成为主屏', 'Choose the secondary display. The other display becomes the main display.') : tr('选择副屏开关控制的屏幕', 'Choose which display the secondary switch controls'))}
+    ${roleError ? `<div class="role-error" role="alert">${esc(roleError)} <button data-a="refresh-roles" class="flat">${tr('重新检测', 'Rescan')}</button></div>` : ''}
   </section>`;
 }
 function chooseRole(id, uuid) {
@@ -256,31 +288,34 @@ function modePair() {
 function modePicker() {
   const { target, source, copy, blocked } = modePair();
   if (!target) return '';
-  return `<select id="desktopMode" title="${esc(name(target))} · ${copy ? '正在复制' : '可复制'}${esc(source ? name(source) : '主屏')}" aria-label="副屏显示模式" ${blocked ? 'disabled' : ''}>
-  <option value="extend" ${copy ? '' : 'selected'}>扩展屏幕</option>
-  <option value="duplicate" ${copy ? 'selected' : ''}>复制（镜像）</option></select>`;
+  return `<select id="desktopMode" title="${esc(name(target))} · ${copy ? tr('正在复制', 'Mirroring ') : tr('可复制', 'Can mirror ')}${esc(source ? name(source) : tr('主屏', 'Main'))}" aria-label="${tr('副屏显示模式', 'Secondary display mode')}" ${blocked ? 'disabled' : ''}>
+  <option value="extend" ${copy ? '' : 'selected'}>${tr('扩展屏幕', 'Extend')}</option>
+  <option value="duplicate" ${copy ? 'selected' : ''}>${tr('复制（镜像）', 'Mirror')}</option></select>`;
 }
 function modeButtons() {
   const { target, source, sources, copy, blocked } = modePair();
   const chooser =
     !copy && target && sources.length > 1
-      ? `<label>镜像源 <select id="source" aria-label="镜像源" ${blocked ? 'disabled' : ''}>${sources.map((s) => `<option value="${s.uuid ? esc(s.uuid) : ''}" ${source === s ? 'selected' : ''}>${esc(name(s))}</option>`).join('')}</select></label>`
+      ? `<label>${tr('镜像源', 'Mirror source')} <select id="source" aria-label="${tr('镜像源', 'Mirror source')}" ${blocked ? 'disabled' : ''}>${sources.map((s) => `<option value="${s.uuid ? esc(s.uuid) : ''}" ${source === s ? 'selected' : ''}>${esc(name(s))}</option>`).join('')}</select></label>`
       : '';
   const hint =
     switching === 'mirror'
-      ? '正在切换显示模式…'
+      ? tr('正在切换显示模式…', 'Switching display mode…')
       : !target
-        ? '连接或打开副屏后可切换'
+        ? tr('连接或打开副屏后可切换', 'Connect or turn on a secondary display.')
         : copy
-          ? `${name(target)} 正在复制 ${source ? name(source) : '主屏'}`
+          ? tr(
+              `${name(target)} 正在复制 ${source ? name(source) : '主屏'}`,
+              `${name(target)} mirrors ${source ? name(source) : 'the main display'}`,
+            )
           : blocked && !switching
-            ? '请先解除该屏幕上的其他镜像'
-            : `${name(target)} 独立显示桌面`;
+            ? tr('请先解除该屏幕上的其他镜像', 'Stop other displays from mirroring this one first.')
+            : tr(`${name(target)} 独立显示桌面`, `${name(target)} extends the desktop`);
   return `<div class="desktop-options">
-  <div class="desktop-status"><strong>显示模式</strong><span title="${esc(hint)}">${esc(hint)}</span></div>
-  <div class="segment" role="group" aria-label="副屏显示模式">
-  <button data-a="extend" aria-pressed="${!!target && !copy}" ${blocked || !copy ? 'disabled' : ''} class="${target && !copy ? 'on' : ''}">${icon('extend', 17)}扩展屏幕</button>
-  <button data-a="duplicate" aria-pressed="${copy}" ${blocked || copy ? 'disabled' : ''} class="${copy ? 'on' : ''}">${icon('duplicate', 17)}复制（镜像）</button>
+  <div class="desktop-status"><strong>${tr('显示模式', 'Display mode')}</strong><span title="${esc(hint)}">${esc(hint)}</span></div>
+  <div class="segment" role="group" aria-label="${tr('副屏显示模式', 'Secondary display mode')}">
+  <button data-a="extend" aria-pressed="${!!target && !copy}" ${blocked || !copy ? 'disabled' : ''} class="${target && !copy ? 'on' : ''}">${icon('extend', 17)}${tr('扩展屏幕', 'Extend')}</button>
+  <button data-a="duplicate" aria-pressed="${copy}" ${blocked || copy ? 'disabled' : ''} class="${copy ? 'on' : ''}">${icon('duplicate', 17)}${tr('复制（镜像）', 'Mirror')}</button>
   </div>${chooser}</div>`;
 }
 function setDesktopMode(action) {
@@ -289,7 +324,8 @@ function setDesktopMode(action) {
   if (blocked || dialog.open || copy === duplicate) return;
   const selected = $('#source');
   const src = duplicate ? (selected ? sources.find((s) => s.uuid === selected.value) : source) : null;
-  if (duplicate && !src) return toast('镜像源已变化，请重新检测');
+  if (duplicate && !src)
+    return toast(tr('镜像源已变化，请重新检测', 'The mirror source changed. Scan again.'));
   return changeScreens('mirror', target, { source: src?.id ?? null, sourceUuid: src?.uuid ?? null });
 }
 function layoutSnapshot() {
@@ -323,15 +359,19 @@ function checkDrop(screen, params) {
 function screenActions() {
   const { pick, on, label, reason, enabled } = secondaryState();
   const title =
-    reason || `${on ? '关闭' : '打开'}「${name(pick)}」${on ? '，保留主屏，窗口可能移动' : ''}`;
+    reason ||
+    tr(
+      `${on ? '关闭' : '打开'}「${name(pick)}」${on ? '，保留主屏，窗口可能移动' : ''}`,
+      on ? `Turn off ${name(pick)}. Windows may move to the main display.` : `Turn on ${name(pick)}`,
+    );
   const note = powerError || reason;
   return `<div class="powerbar">
     <div class="power-controls">
-    <button data-a="awake" class="btn" title="防止所有显示器因空闲而休眠" aria-label="保持常亮" aria-pressed="${!!system.awake}">${icon('coffee', 16)}${system.awake ? '常亮已开' : '保持常亮'}</button>
-    <button class="btn" data-a="secondary-toggle" role="switch" aria-label="副屏${pick ? ' · ' + esc(name(pick)) : ''}" aria-checked="${on}" aria-busy="${!!switching}" title="${esc(title)}" ${enabled ? '' : 'disabled'}>${label}<span aria-hidden="true" class="toggle ${on ? 'on' : ''}"></span></button>
+    <button data-a="awake" class="btn" title="${tr('防止所有显示器因空闲而休眠', 'Keep all displays awake while idle')}" aria-label="${tr('保持常亮', 'Keep Awake')}" aria-pressed="${!!system.awake}">${icon('coffee', 16)}${system.awake ? tr('常亮已开', 'Awake') : tr('保持常亮', 'Keep Awake')}</button>
+    <button class="btn" data-a="secondary-toggle" role="switch" aria-label="${tr('副屏', 'Secondary display')}${pick ? ' · ' + esc(name(pick)) : ''}" aria-checked="${on}" aria-busy="${!!switching}" title="${esc(title)}" ${enabled ? '' : 'disabled'}>${label}<span aria-hidden="true" class="toggle ${on ? 'on' : ''}"></span></button>
     </div>
     ${page === 'device' ? modePicker() : ''}
-    ${note ? `<div class="power-note ${powerError ? 'danger' : ''}" role="status"><span>${esc(note)}</span><button data-a="power-refresh" class="flat" ${switching ? 'disabled' : ''}>重新检测</button></div>` : ''}
+    ${note ? `<div class="power-note ${powerError ? 'danger' : ''}" role="status"><span>${esc(note)}</span><button data-a="power-refresh" class="flat" ${switching ? 'disabled' : ''}>${tr('重新检测', 'Rescan')}</button></div>` : ''}
   </div>`;
 }
 function switchScreen(savedUuid) {
@@ -365,28 +405,45 @@ async function changeScreens(op, screen, params = {}) {
     const found = state.displays.find((s) => s.uuid === screen.uuid);
     const label = name(screen);
     if (op === 'main') {
-      if (!found?.main) failure ||= `系统未确认「${label}」已设为主屏`;
+      if (!found?.main)
+        failure ||= tr(
+          `系统未确认「${label}」已设为主屏`,
+          `macOS did not confirm ${label} as the main display.`,
+        );
       else if (!pick || pick.uuid === screen.uuid) secondaryUuid = primary?.uuid || '';
-      message = `已将「${label}」设为主屏`;
+      message = tr(`已将「${label}」设为主屏`, `${label} is now the main display.`);
     } else if (op === 'arrange') {
-      if (!checkDrop(screen, params)) failure ||= '系统未按预览调整位置，已重新读取实际排列';
-      message = '已更新屏幕排列';
+      if (!checkDrop(screen, params))
+        failure ||= tr(
+          '系统未按预览调整位置，已重新读取实际排列',
+          'macOS adjusted the display positions. The map shows the current layout.',
+        );
+      message = tr('已更新屏幕排列', 'Display arrangement updated.');
     } else if (op === 'mirror') {
       const source =
         params.source != null ? state.displays.find((s) => s.uuid === params.sourceUuid) : null;
       if (!found || (params.source == null ? !!found.mirror : !source || found.mirror !== source.id)) {
-        failure ||= '系统未确认显示模式切换，请重新检测';
+        failure ||= tr(
+          '系统未确认显示模式切换，请重新检测',
+          'macOS did not confirm the new display mode. Scan again.',
+        );
       }
-      message = source ? `「${label}」正在复制「${name(source)}」` : `「${label}」已恢复扩展显示`;
+      message = source
+        ? tr(`「${label}」正在复制「${name(source)}」`, `${label} now mirrors ${name(source)}.`)
+        : tr(`「${label}」已恢复扩展显示`, `${label} now extends the desktop.`);
     } else if (power) {
       const saved = state.suspended?.some((s) => s.uuid === screen.uuid);
       const close = op === 'disconnect';
       if (!(close ? !found && saved : found && !saved))
-        failure ||= `系统未确认「${label}」已${close ? '关闭' : '打开'}，请重新检测`;
-      message = `已${close ? '关闭' : '打开'}「${label}」`;
+        failure ||= tr(
+          `系统未确认「${label}」已${close ? '关闭' : '打开'}，请重新检测`,
+          `macOS did not confirm that ${label} is ${close ? 'off' : 'on'}. Scan again.`,
+        );
+      message = tr(`已${close ? '关闭' : '打开'}「${label}」`, `${label} is ${close ? 'off' : 'on'}.`);
     }
   } catch (e) {
-    failure ||= '无法确认显示器状态，' + (e.message || String(e));
+    failure ||=
+      tr('无法确认显示器状态，', 'Unable to verify display status. ') + (e.message || String(e));
   } finally {
     switching = false;
     if (op === 'main') roleError = failure;
@@ -403,31 +460,31 @@ async function changeScreens(op, screen, params = {}) {
 window.manageSecondary = () => switchScreen();
 function renderSide() {
   side.innerHTML = `<div class="brand"><span class="mark">${icon('screen', 21)}</span>LumaDesk</div>
- <div class="side-title">显示器 · ${state.displays.length}<button data-a="refresh" title="重新检测 ⌘R" aria-label="重新检测" class="square">${icon('refresh', 15)}</button></div>
+ <div class="side-title">${tr('显示器', 'Displays')} · ${state.displays.length}<button data-a="refresh" title="${tr('重新检测', 'Rescan')} ⌘R" aria-label="${tr('重新检测', 'Rescan')}" class="square">${icon('refresh', 15)}</button></div>
  ${state.displays
    .map(
      (
        x,
      ) => `<button data-a="device" data-v="${x.id}" class="nav device ${page === 'device' && x.id === d?.id ? 'on' : ''}">
- ${icon(x.builtin ? 'laptop' : 'screen', 21)}<span>${esc(name(x))}<small>${dims(x.current)}</small></span>${x.main ? '<i class="live" title="主显示器"></i>' : ''}</button>`,
+ ${icon(x.builtin ? 'laptop' : 'screen', 21)}<span>${esc(name(x))}<small>${dims(x.current)}</small></span>${x.main ? `<i class="live" title="${tr('主显示器', 'Main display')}"></i>` : ''}</button>`,
    )
    .join('')}
- ${(state.suspended || []).map((x) => `<button data-a="reconnect" data-v="${x.id}" data-uuid="${esc(x.uuid)}" ${switching ? 'disabled' : ''} class="nav device reconnect" title="恢复「${esc(name(x))}」">${icon('power', 20)}<span>${esc(name(x))}<small>恢复副屏</small></span></button>`).join('')}
- ${nav('virtual', '新建虚拟屏', 'add')}
- <hr><div class="side-title">多屏工具</div>
- ${nav('arrange', '屏幕排列', 'layout')}
- ${nav('pip', '画中画', 'pip')}
+ ${(state.suspended || []).map((x) => `<button data-a="reconnect" data-v="${x.id}" data-uuid="${esc(x.uuid)}" ${switching ? 'disabled' : ''} class="nav device reconnect" title="${esc(tr(`恢复「${name(x)}」`, `Reconnect ${name(x)}`))}">${icon('power', 20)}<span>${esc(name(x))}<small>${tr('恢复副屏', 'Reconnect')}</small></span></button>`).join('')}
+ ${nav('virtual', tr('新建虚拟屏', 'New Virtual Display'), 'add')}
+ <hr><div class="side-title">${tr('多屏工具', 'Display Tools')}</div>
+ ${nav('arrange', tr('屏幕排列', 'Arrangement'), 'layout')}
+ ${nav('pip', tr('画中画', 'Picture in Picture'), 'pip')}
  <div class="grow"></div>
- <div class="nav quick">${icon('coffee', 16)}<span class="grow">保持常亮</span>${toggle('awake', system.awake, '保持常亮')}</div>
- ${nav('settings', '设置与快捷键', 'prefs')}`;
+ <div class="nav quick">${icon('coffee', 16)}<span class="grow">${tr('保持常亮', 'Keep Awake')}</span>${toggle('awake', system.awake, tr('保持常亮', 'Keep Awake'))}</div>
+ ${nav('settings', tr('设置与快捷键', 'Settings'), 'prefs')}`;
 }
 function header() {
   const m = d.current;
   return `<div class="head">${hero(d.builtin)}<div class="grow">
- <div class="screen-title"><h1 title="${esc(d.name)}">${esc(name(d))}</h1><span class="sub">${d.mirror ? '镜像屏' : d.main ? '主显示器' : d.virtual ? '虚拟屏' : '副屏'}</span></div>
+ <div class="screen-title"><h1 title="${esc(d.name)}">${esc(name(d))}</h1><span class="sub">${d.mirror ? tr('镜像屏', 'Mirrored') : d.main ? tr('主显示器', 'Main display') : d.virtual ? tr('虚拟屏', 'Virtual display') : tr('副屏', 'Secondary')}</span></div>
  <div class="flex"><span class="sub">${dims(m)} &nbsp;·&nbsp; ${rate(m)}</span>${m.hidpi ? '<span class="badge">HiDPI</span>' : ''}</div>
  </div>${screenActions()}</div>
- <nav class="tabs">${[['light', '亮度与色彩'], ['modes', '分辨率与刷新率'], ...(!d.builtin && !d.virtual ? [['sound', '音量与输入源']] : []), ['info', '详细信息']].map(([k, t]) => `<button class="${k === tab ? 'on' : ''}" data-a="tab" data-v="${k}">${t}</button>`).join('')}</nav>`;
+ <nav class="tabs">${[['light', tr('亮度与色彩', 'Brightness & Color')], ['modes', tr('分辨率与刷新率', 'Resolution & Refresh')], ...(!d.builtin && !d.virtual ? [['sound', tr('音量与输入源', 'Audio & Input')]] : []), ['info', tr('详细信息', 'Details')]].map(([k, t]) => `<button class="${k === tab ? 'on' : ''}" data-a="tab" data-v="${k}">${t}</button>`).join('')}</nav>`;
 }
 function slider(key, title, glyph, value, min = 0, max = 100, step = 1, bar = null) {
   const p = (100 * (value - min)) / (max - min);
@@ -440,9 +497,14 @@ function setting(title, description, control) {
   return `<div class="setting"><div><h3>${title}</h3>${description ? `<p>${description}</p>` : ''}</div>${control}</div>`;
 }
 function hwSlider(k, label, glyph) {
-  if (!hw) return `<div class="setting">${label}<span class="sub">读取中…</span></div>`;
+  if (!hw)
+    return `<div class="setting">${label}<span class="sub">${tr('读取中…', 'Reading…')}</span></div>`;
   if (hw[k] == null)
-    return setting(label, esc(hw.errors[k] || '未检测到此控制项'), '<span class="sub">不可用</span>');
+    return setting(
+      label,
+      esc(hw.errors[k] || tr('未检测到此控制项', 'This control was not detected.')),
+      `<span class="sub">${tr('不可用', 'Unavailable')}</span>`,
+    );
   return slider(k, label, glyph, hw[k]);
 }
 function same(a, b) {
@@ -451,37 +513,37 @@ function same(a, b) {
 function light() {
   const t = d.tone;
   const profiles = Object.keys(state.library.presets);
-  return `<div class="section"><h2>亮度</h2>${d.virtual ? '' : `<span class="sub">${d.builtin ? '系统背光' : 'DDC/CI 硬件控制'}</span>`}</div>
- <div class="card">${d.virtual ? '' : hwSlider('brightness', '硬件亮度', 'sun')}
- ${slider('dim', '软件亮度', 'dim', t.dim, 10)}
- ${!d.builtin && !d.virtual ? hwSlider('contrast', '对比度', 'contrast') : ''}
- ${!d.virtual && state.displays.filter((x) => !x.virtual).length > 1 ? setting('同步硬件亮度', '按相同百分比调整其他实体屏幕', toggle('sync', state.sync, '同步硬件亮度')) : ''}</div>
- <div class="section"><h2>色彩预设</h2><button class="flat" data-a="save">${icon('add', 15)}保存当前预设</button></div>
- <div class="presets">${favorites.map(([title, tone, color], i) => `<button data-a="apply" data-v="${i}" class="preset ${same(t, tone) ? 'on' : ''}"><span class="swatch" style="--swatch:${color}"></span>${title}</button>`).join('')}</div>
- ${profiles.length ? `<div class="flex wrap" style="margin-top:10px">${profiles.map((p, i) => `<div class="userpreset"><button data-a="custom" data-v="${i}">${esc(p)}</button><button title="删除预设" data-a="delete" data-v="${i}">${icon('close', 14)}</button></div>`).join('')}</div>` : ''}
- <div class="section"><h2>色彩微调</h2><div class="flex"><button class="flat" data-a="icc">ICC 描述文件…</button><button class="flat" data-a="reset">${icon('restore', 14)}恢复原色</button></div></div>
- <div class="card">${slider('kelvin', '色温', 'temp', t.kelvin, 2000, 10000, 50)}
- <details id="rgb"><summary>RGB 通道增益</summary>${['红色', '绿色', '蓝色'].map((s, i) => slider('rgb' + i, s, '', t.rgb[i], 20, 100, 1, ['#e86e66', '#46ac83', '#5391e8'][i])).join('')}</details></div>
- <p class="note">软件亮度和色彩仅在 LumaDesk 运行期间生效。恢复原色不会改变硬件亮度。</p>`;
+  return `<div class="section"><h2>${tr('亮度', 'Brightness')}</h2>${d.virtual ? '' : `<span class="sub">${d.builtin ? tr('系统背光', 'System backlight') : tr('DDC/CI 硬件控制', 'DDC/CI hardware controls')}</span>`}</div>
+ <div class="card">${d.virtual ? '' : hwSlider('brightness', tr('硬件亮度', 'Hardware brightness'), 'sun')}
+ ${slider('dim', tr('软件亮度', 'Software brightness'), 'dim', t.dim, 10)}
+ ${!d.builtin && !d.virtual ? hwSlider('contrast', tr('对比度', 'Contrast'), 'contrast') : ''}
+ ${!d.virtual && state.displays.filter((x) => !x.virtual).length > 1 ? setting(tr('同步硬件亮度', 'Sync brightness'), tr('按相同百分比调整其他实体屏幕', 'Set other physical displays to the same percentage.'), toggle('sync', state.sync, tr('同步硬件亮度', 'Sync brightness'))) : ''}</div>
+ <div class="section"><h2>${tr('色彩预设', 'Color Presets')}</h2><button class="flat" data-a="save">${icon('add', 15)}${tr('保存当前预设', 'Save Preset')}</button></div>
+ <div class="presets">${favorites.map(([title, tone, color], i) => `<button data-a="apply" data-v="${i}" class="preset ${same(t, tone) ? 'on' : ''}"><span class="swatch" style="--swatch:${color}"></span>${title()}</button>`).join('')}</div>
+ ${profiles.length ? `<div class="flex wrap" style="margin-top:10px">${profiles.map((p, i) => `<div class="userpreset"><button data-a="custom" data-v="${i}">${esc(p)}</button><button title="${tr('删除预设', 'Delete preset')}" data-a="delete" data-v="${i}">${icon('close', 14)}</button></div>`).join('')}</div>` : ''}
+ <div class="section"><h2>${tr('色彩微调', 'Color Adjustments')}</h2><div class="flex"><button class="flat" data-a="icc">${tr('ICC 描述文件…', 'ICC Profile…')}</button><button class="flat" data-a="reset">${icon('restore', 14)}${tr('恢复原色', 'Reset Colors')}</button></div></div>
+ <div class="card">${slider('kelvin', tr('色温', 'Color temperature'), 'temp', t.kelvin, 2000, 10000, 50)}
+ <details id="rgb"><summary>${tr('RGB 通道增益', 'RGB channel gain')}</summary>${[tr('红色', 'Red'), tr('绿色', 'Green'), tr('蓝色', 'Blue')].map((s, i) => slider('rgb' + i, s, '', t.rgb[i], 20, 100, 1, ['#e86e66', '#46ac83', '#5391e8'][i])).join('')}</details></div>
+ <p class="note">${tr('软件亮度和色彩仅在 LumaDesk 运行期间生效。恢复原色不会改变硬件亮度。', 'Software brightness and color adjustments last while LumaDesk is running. Reset Colors leaves hardware brightness unchanged.')}</p>`;
 }
 function sound() {
   const input = hw?.input;
-  return `<div class="section"><h2>外屏音频</h2><span class="sub">DDC/CI</span></div><div class="card">
- ${hwSlider('volume', '硬件音量', 'volume')}
- ${setting('静音', esc(hw?.errors?.mute || ''), hw?.mute != null ? toggle('mute', hw.mute === 1, '静音') : '<span class="sub">不可用</span>')}</div>
- <div class="section"><h2>视频输入源</h2></div><div class="card">
+  return `<div class="section"><h2>${tr('外屏音频', 'Monitor Audio')}</h2><span class="sub">DDC/CI</span></div><div class="card">
+ ${hwSlider('volume', tr('硬件音量', 'Hardware volume'), 'volume')}
+ ${setting(tr('静音', 'Mute'), esc(hw?.errors?.mute || ''), hw?.mute != null ? toggle('mute', hw.mute === 1, tr('静音', 'Mute')) : `<span class="sub">${tr('不可用', 'Unavailable')}</span>`)}</div>
+ <div class="section"><h2>${tr('视频输入源', 'Video Input')}</h2></div><div class="card">
  ${setting(
-   '当前接口',
+   tr('当前接口', 'Current input'),
    esc(hw?.errors?.input || ''),
    input != null
-     ? `<select aria-label="切换输入源" id="inputSource">${!inputs[input] ? `<option value="${input}">接口 ${input}</option>` : ''}${Object.entries(
+     ? `<select aria-label="${tr('切换输入源', 'Switch input')}" id="inputSource">${!inputs[input] ? `<option value="${input}">${tr(`接口 ${input}`, `Input ${input}`)}</option>` : ''}${Object.entries(
          inputs,
        )
          .map(([k, n]) => `<option value="${k}" ${+k === input ? 'selected' : ''}>${n}</option>`)
          .join('')}</select>`
-     : '<span class="sub">不可用</span>',
+     : `<span class="sub">${tr('不可用', 'Unavailable')}</span>`,
  )}</div>
- <p class="note">列表使用通用接口编号，实际支持情况取决于显示器。切换输入源可能导致画面中断，需要在显示器上手动切回。</p>`;
+ <p class="note">${tr('列表使用通用接口编号，实际支持情况取决于显示器。切换输入源可能导致画面中断，需要在显示器上手动切回。', 'Input numbers may vary by monitor. Switching inputs can interrupt video. You may need the monitor’s buttons to switch back.')}</p>`;
 }
 
 function modeRows() {
@@ -505,46 +567,57 @@ function modeRows() {
         const on = m.id === d.current.id,
           fav = stars.includes(m.key);
         return `<div class="setting mode-row">
-    <button class="square ${fav ? 'on' : ''}" data-a="favorite" title="收藏所选分辨率与刷新率" aria-label="收藏此模式">${icon('star', 17, fav)}</button>
-    <div class="grow"><div class="mode-title">${dims(m)} ${m.hidpi ? '<span class="badge">HiDPI</span>' : ''}</div><div class="sub">渲染 ${pixels(m)}</div></div>
-    <select aria-label="${dims(m)} 刷新率" class="rate">${g.map((r) => `<option value="${r.id}" ${r.id === m.id ? 'selected' : ''}>${rate(r)}</option>`).join('')}</select>
-    <button data-a="try" class="btn compact" ${on || d.mirror ? 'disabled' : ''}>${on ? '当前' : '试用'}</button></div>`;
+    <button class="square ${fav ? 'on' : ''}" data-a="favorite" title="${tr('收藏所选分辨率与刷新率', 'Add this resolution and refresh rate to favorites')}" aria-label="${tr('收藏此模式', 'Favorite this mode')}">${icon('star', 17, fav)}</button>
+    <div class="grow"><div class="mode-title">${dims(m)} ${m.hidpi ? '<span class="badge">HiDPI</span>' : ''}</div><div class="sub">${tr(`渲染 ${pixels(m)}`, `Rendered at ${pixels(m)}`)}</div></div>
+    <select aria-label="${tr(`${dims(m)} 刷新率`, `Refresh rate for ${dims(m)}`)}" class="rate">${g.map((r) => `<option value="${r.id}" ${r.id === m.id ? 'selected' : ''}>${rate(r)}</option>`).join('')}</select>
+    <button data-a="try" class="btn compact" ${on || d.mirror ? 'disabled' : ''}>${on ? tr('当前', 'Current') : tr('试用', 'Try')}</button></div>`;
       })
       .join('') ||
-    `<div class="empty">${filter === 'fav' ? '还没有收藏。点击模式左侧的星标即可添加。' : '没有匹配的显示模式'}</div>`
+    `<div class="empty">${filter === 'fav' ? tr('还没有收藏。点击模式左侧的星标即可添加。', 'No favorites yet. Click the star beside a mode to add it.') : tr('没有匹配的显示模式', 'No matching display modes.')}</div>`
   );
 }
 function modes() {
   return `<div class="between"><div class="segment">${[
-    ['all', '全部'],
+    ['all', tr('全部', 'All')],
     ['hi', 'HiDPI'],
-    ['fav', '收藏'],
+    ['fav', tr('收藏', 'Favorites')],
   ]
     .map(
       ([k, t]) =>
         `<button data-a="filter" data-v="${k}" class="${filter === k ? 'on' : ''}">${t}</button>`,
     )
     .join('')}</div>
- <input id="query" type="search" aria-label="搜索分辨率" placeholder="搜索分辨率" value="${esc(query)}"></div>
- <div class="section"><h2>桌面尺寸</h2><span class="sub">${d.mirror ? '请先解除镜像再切换模式' : '试用后 15 秒内未确认将自动还原'}</span></div>
- <div class="card modebox">${modeRows()}</div><p class="note">渲染尺寸是系统绘制画面使用的像素数，可能与面板的物理分辨率不同。</p>`;
+ <input id="query" type="search" aria-label="${tr('搜索分辨率', 'Search resolutions')}" placeholder="${tr('搜索分辨率', 'Search resolutions')}" value="${esc(query)}"></div>
+ <div class="section"><h2>${tr('桌面尺寸', 'Desktop Size')}</h2><span class="sub">${d.mirror ? tr('请先解除镜像再切换模式', 'Stop mirroring before changing modes.') : tr('试用后 15 秒内未确认将自动还原', 'Confirm within 15 seconds to keep the mode.')}</span></div>
+ <div class="card modebox">${modeRows()}</div><p class="note">${tr('渲染尺寸是系统绘制画面使用的像素数，可能与面板的物理分辨率不同。', 'The render size is the number of pixels macOS draws. It may differ from the panel’s physical resolution.')}</p>`;
 }
 function info() {
   const m = d.current;
+  const hidpi = d.modes.filter((x) => x.hidpi).length;
   const fields = [
-    ['设备名称', d.name],
-    ['显示器 ID', d.id],
+    [tr('设备名称', 'Device name'), d.name],
+    [tr('显示器 ID', 'Display ID'), d.id],
     ['UUID', d.uuid],
-    ['连接类型', d.builtin ? '内建' : d.virtual ? '虚拟' : '外接或系统扩展'],
-    ['桌面尺寸', dims(m)],
-    ['渲染尺寸', pixels(m)],
-    ['刷新率', rate(m)],
-    ['位置', `${d.x}, ${d.y}`],
-    ['可用模式', `${d.modes.length} 个，其中 ${d.modes.filter((x) => x.hidpi).length} 个 HiDPI`],
+    [
+      tr('连接类型', 'Connection'),
+      d.builtin
+        ? tr('内建', 'Built-in')
+        : d.virtual
+          ? tr('虚拟', 'Virtual')
+          : tr('外接或系统扩展', 'External or system extension'),
+    ],
+    [tr('桌面尺寸', 'Desktop size'), dims(m)],
+    [tr('渲染尺寸', 'Render size'), pixels(m)],
+    [tr('刷新率', 'Refresh rate'), rate(m)],
+    [tr('位置', 'Position'), `${d.x}, ${d.y}`],
+    [
+      tr('可用模式', 'Available modes'),
+      tr(`${d.modes.length} 个，其中 ${hidpi} 个 HiDPI`, `${d.modes.length} total, ${hidpi} HiDPI`),
+    ],
   ];
   return `<div class="card">${fields.map(([k, v]) => `<div class="info"><span>${k}</span><span>${esc(v)}</span></div>`).join('')}</div>
- ${d.virtual ? '<div class="section"><button class="btn danger" data-a="remove">移除虚拟屏</button></div>' : ''}
- ${!d.builtin && !d.virtual ? `<div class="section"><p>EDID 包含显示器型号和序列号。分享前请检查内容。</p><button data-a="edid" class="btn">导出 EDID…</button></div>` : ''}`;
+ ${d.virtual ? `<div class="section"><button class="btn danger" data-a="remove">${tr('移除虚拟屏', 'Remove Virtual Display')}</button></div>` : ''}
+ ${!d.builtin && !d.virtual ? `<div class="section"><p>${tr('EDID 包含显示器型号和序列号。分享前请检查内容。', 'EDID includes the monitor model and may include a serial number. Check it before sharing.')}</p><button data-a="edid" class="btn">${tr('导出 EDID…', 'Export EDID…')}</button></div>` : ''}`;
 }
 function mapGeometry(screens) {
   const x = Math.min(...screens.map((m) => m.x)),
@@ -564,14 +637,14 @@ function mapTiles(screens, selected) {
       const copies = state.displays.filter((s) => s.mirror === m.id);
       const font = Math.min(15, b * 0.21, a / Math.max(6, [...name(m)].length + 1));
       const badge = copies.length
-        ? `${copies.length + 1} 块屏幕 · 镜像`
+        ? tr(`${copies.length + 1} 块屏幕 · 镜像`, `${copies.length + 1} mirrored displays`)
         : m.main
-          ? '主屏'
+          ? tr('主屏', 'Main')
           : m.virtual
-            ? '虚拟屏'
-            : '副屏';
+            ? tr('虚拟屏', 'Virtual display')
+            : tr('副屏', 'Secondary');
       const text = badge + (a > 133 && b > 68 && !copies.length ? ' · ' + dims(m.current) : '');
-      return `<g data-a="focus" data-v="${m.id}" role="button" tabindex="0" aria-label="${esc(name(m))}，${badge}" aria-pressed="${chosen}" transform="translate(${left + m.x * scale} ${top + m.y * scale})">
+      return `<g data-a="focus" data-v="${m.id}" role="button" tabindex="0" aria-label="${esc(name(m))}${tr('，', ', ')}${badge}" aria-pressed="${chosen}" transform="translate(${left + m.x * scale} ${top + m.y * scale})">
       <title>${esc([m, ...copies].map(name).join(' · '))}</title>
       ${copies.length ? `<rect x="9" y="9" width="${Math.max(1, a - 4)}" height="${Math.max(1, b - 4)}" rx="9" fill="var(--sub)" opacity=".4"/>` : ''}
       <rect class="panel" x="2" y="2" width="${Math.max(1, a - 4)}" height="${Math.max(1, b - 4)}" rx="9" fill="${chosen ? 'url(#aqua)' : 'url(#slate)'}" stroke="${chosen ? '#49b9ae' : '#8198a4'}" stroke-width="1.5"/>
@@ -589,13 +662,16 @@ function map() {
   const canDrag = screens.length > 1 && !switching;
   const hint =
     switching === 'arrange'
-      ? '正在应用屏幕排列…'
+      ? tr('正在应用屏幕排列…', 'Applying arrangement…')
       : screens.length > 1
-        ? '拖动屏幕调整位置，松开后自动贴边。'
+        ? tr('拖动屏幕调整位置，松开后自动贴边。', 'Drag a display. Release to snap it into place.')
         : state.displays.length > 1
-          ? '复制模式下位置相同。切换到扩展屏幕后可拖动。'
-          : '接入另一台屏幕后可调整位置。';
-  return `<div class="map ${canDrag ? 'movable' : ''}" aria-label="屏幕位置">
+          ? tr(
+              '复制模式下位置相同。切换到扩展屏幕后可拖动。',
+              'Mirrored displays share a position. Choose Extend to move them.',
+            )
+          : tr('接入另一台屏幕后可调整位置。', 'Connect another display to adjust the layout.');
+  return `<div class="map ${canDrag ? 'movable' : ''}" aria-label="${tr('屏幕位置', 'Display positions')}">
     <svg viewBox="0 0 600 210">
     <defs>
       <linearGradient id="aqua" x2=".6" y2="1"><stop stop-color="#218d8d"/><stop offset="1" stop-color="#09575e"/></linearGradient>
@@ -604,42 +680,73 @@ function map() {
     <span class="drag-tag" hidden></span>
   </div>
   <div class="map-caption"><span id="layoutHint" role="status">${hint}</span>
-    ${layoutUndo ? `<button class="flat" data-a="undo-drop" ${switching ? 'disabled' : ''}>${icon('restore', 14)}撤销移动</button>` : ''}
+    ${layoutUndo ? `<button class="flat" data-a="undo-drop" ${switching ? 'disabled' : ''}>${icon('restore', 14)}${tr('撤销移动', 'Undo Move')}</button>` : ''}
   </div>`;
 }
 
 function arrange() {
-  const pick = `<select id="layoutTarget" aria-label="选择显示器">${state.displays.map((x) => `<option value="${x.id}" ${x === d ? 'selected' : ''}>${esc(name(x))}</option>`).join('')}</select>`;
-  return `<div class="tools layout-tools"><div class="between"><h1>屏幕排列</h1>${screenActions()}</div>
+  const pick = `<select id="layoutTarget" aria-label="${tr('选择显示器', 'Select display')}">${state.displays.map((x) => `<option value="${x.id}" ${x === d ? 'selected' : ''}>${esc(name(x))}</option>`).join('')}</select>`;
+  return `<div class="tools layout-tools"><div class="between"><h1>${tr('屏幕排列', 'Arrangement')}</h1>${screenActions()}</div>
   ${modeButtons()}
   ${map()}
-  ${d ? `<div class="section">${pick}<span class="sub">${d.main ? '主显示器' : d.mirror ? '正在镜像' : '扩展屏'} &nbsp; (${d.x}, ${d.y})</span></div>` : ''}
+  ${d ? `<div class="section">${pick}<span class="sub">${d.main ? tr('主显示器', 'Main display') : d.mirror ? tr('正在镜像', 'Mirroring') : tr('扩展屏', 'Extended')} &nbsp; (${d.x}, ${d.y})</span></div>` : ''}
   ${
     state.displays.length < 2
-      ? `<div class="card">${setting('当前只有一台显示器', '连接外屏或创建虚拟屏后可以使用扩展桌面。', '<button class="btn" data-a="virtual">新建虚拟屏</button>')}</div>`
+      ? `<div class="card">${setting(tr('当前只有一台显示器', 'One display connected'), tr('连接外屏或创建虚拟屏后可以使用扩展桌面。', 'Connect a monitor or create a virtual display to extend the desktop.'), `<button class="btn" data-a="virtual">${tr('新建虚拟屏', 'New Virtual Display')}</button>`)}</div>`
       : !d.main && !d.mirror
         ? `
  <div class="card">
- ${setting('主显示器', '保留现有屏幕的相对位置', '<button class="btn" data-a="main">设为主屏</button>')}
- ${setting('相对主屏的位置', '沿对应边缘居中对齐', `<div class="segment">${['左侧', '右侧', '上方', '下方'].map((v, i) => `<button data-a="move" data-v="${i}">${v}</button>`).join('')}</div>`)}
- ${setting('自定义坐标', '以桌面点数为单位', `<div class="flex"><input aria-label="X 坐标" id="posX" type="number" style="width:85px" value="${d.x}"><input aria-label="Y 坐标" id="posY" type="number" style="width:85px" value="${d.y}"><button class="btn" data-a="position">移动</button></div>`)}
+ ${setting(tr('主显示器', 'Main display'), tr('保留现有屏幕的相对位置', 'Keep the current layout.'), `<button class="btn" data-a="main">${tr('设为主屏', 'Make Main')}</button>`)}
+ ${setting(tr('相对主屏的位置', 'Position relative to main'), tr('沿对应边缘居中对齐', 'Center along an edge.'), `<div class="segment">${[tr('左侧', 'Left'), tr('右侧', 'Right'), tr('上方', 'Above'), tr('下方', 'Below')].map((v, i) => `<button data-a="move" data-v="${i}">${v}</button>`).join('')}</div>`)}
+ ${setting(tr('自定义坐标', 'Coordinates'), tr('以桌面点数为单位', 'In desktop points.'), `<div class="flex"><input aria-label="${tr('X 坐标', 'X coordinate')}" id="posX" type="number" style="width:85px" value="${d.x}"><input aria-label="${tr('Y 坐标', 'Y coordinate')}" id="posY" type="number" style="width:85px" value="${d.y}"><button class="btn" data-a="position">${tr('移动', 'Move')}</button></div>`)}
  </div>`
         : ''
   }
- ${d?.virtual ? '<div class="section"><button data-a="remove" class="btn danger">移除虚拟屏</button></div>' : ''}</div>`;
+ ${d?.virtual ? `<div class="section"><button data-a="remove" class="btn danger">${tr('移除虚拟屏', 'Remove Virtual Display')}</button></div>` : ''}</div>`;
+}
+let changingLanguage = false;
+async function changeLanguage(value) {
+  if (changingLanguage) return;
+  changingLanguage = true;
+  $('#language').disabled = true;
+  try {
+    const prefs = await cmd('language', { value });
+    setSystem(prefs);
+    // Rebuild the main panel and the native secondary menu immediately.
+    render();
+    // Refresh localized device warnings, hardware errors and the shortcut target.
+    await refresh();
+  } finally {
+    changingLanguage = false;
+    const picker = $('#language');
+    if (picker) picker.disabled = false;
+  }
 }
 function settings() {
-  return `<div class="tools"><h1>设置与快捷键</h1><p>快捷键作用于左侧最近选中的显示器。关闭主窗口后，仍然可以从菜单栏操作。</p>
- <div class="section"><h2>本次运行</h2></div>
+  const choices = [
+    ['system', tr('跟随系统', 'Follow System')],
+    ['zh-Hans', '简体中文'],
+    ['en', 'English'],
+  ];
+  const language = system.language || 'system';
+  return `<div class="tools"><h1>${tr('设置与快捷键', 'Settings & Shortcuts')}</h1>
+ <div class="card"><div class="setting">
+  <label for="language"><strong>Language / 语言</strong></label>
+  <select id="language" ${changingLanguage ? 'disabled' : ''}>
+   ${choices.map(([value, label]) => `<option value="${value}" ${language === value ? 'selected' : ''}>${label}</option>`).join('')}
+  </select>
+ </div></div>
+ <p>${tr('快捷键作用于左侧最近选中的显示器。关闭主窗口后，仍然可以从菜单栏操作。', 'Shortcuts control the last display selected in the sidebar. The menu bar stays available when you close this window.')}</p>
+ <div class="section"><h2>${tr('本次运行', 'This Session')}</h2></div>
  <div class="card">
- ${setting('全局快捷键', '若其他软件已占用相同按键，开启会失败。', toggle('hotkeys', system.hotkeys, '全局快捷键'))}
- ${setting('硬件亮度', '每次调整 5%', '<b>⌃ ⌥ ↑ &nbsp; / &nbsp; ⌃ ⌥ ↓</b>')}
- ${setting('外屏音量', '适用于支持音量控制的 DDC/CI 设备', '<b>⌃ ⌥ → &nbsp; / &nbsp; ⌃ ⌥ ←</b>')}
- ${setting('保持屏幕常亮', '防止空闲时显示器自动休眠', toggle('awake', system.awake, '保持屏幕常亮'))}
- ${setting('多屏亮度同步', '调整一台时同步其他实体屏的硬件亮度', toggle('sync', state.sync, '多屏亮度同步'))}
- </div><div class="section"><h2>关于 LumaDesk</h2><span class="sub">0.6.0 · Apple 芯片</span></div>
- <div class="card">${setting('本地存储', '色彩预设与模式收藏仅保存在本机的用户资料库中。', '')}
- ${setting('硬件兼容性', '部分扩展坞或线缆不支持 DDC/CI。避免同时使用多个显示器控制工具。', '')}</div></div>`;
+ ${setting(tr('全局快捷键', 'Global shortcuts'), tr('若其他软件已占用相同按键，开启会失败。', 'Shortcuts already used by another app can’t be enabled.'), toggle('hotkeys', system.hotkeys, tr('全局快捷键', 'Global shortcuts')))}
+ ${setting(tr('硬件亮度', 'Hardware brightness'), tr('每次调整 5%', 'Adjust by 5% per press.'), '<b>⌃ ⌥ ↑ &nbsp; / &nbsp; ⌃ ⌥ ↓</b>')}
+ ${setting(tr('外屏音量', 'Monitor volume'), tr('适用于支持音量控制的 DDC/CI 设备', 'For DDC/CI monitors with volume control.'), '<b>⌃ ⌥ → &nbsp; / &nbsp; ⌃ ⌥ ←</b>')}
+ ${setting(tr('保持屏幕常亮', 'Keep displays awake'), tr('防止空闲时显示器自动休眠', 'Prevent display sleep while idle.'), toggle('awake', system.awake, tr('保持屏幕常亮', 'Keep displays awake')))}
+ ${setting(tr('多屏亮度同步', 'Sync brightness'), tr('调整一台时同步其他实体屏的硬件亮度', 'Match hardware brightness across physical displays.'), toggle('sync', state.sync, tr('多屏亮度同步', 'Sync brightness')))}
+ </div><div class="section"><h2>${tr('关于 LumaDesk', 'About LumaDesk')}</h2><span class="sub">0.7.0 · ${tr('Apple 芯片', 'Apple silicon')}</span></div>
+ <div class="card">${setting(tr('本地存储', 'Local storage'), tr('色彩预设与模式收藏仅保存在本机的用户资料库中。', 'Color presets and favorite modes stay in your Library folder on this Mac.'), '')}
+ ${setting(tr('硬件兼容性', 'Hardware compatibility'), tr('部分扩展坞或线缆不支持 DDC/CI。避免同时使用多个显示器控制工具。', 'Some docks and cables block DDC/CI. Use one display utility at a time.'), '')}</div></div>`;
 }
 function render() {
   layoutDrag = null;
@@ -651,7 +758,7 @@ function render() {
   main.innerHTML =
     roleBar() +
     (layoutError
-      ? `<div role="alert" class="layout-error">${esc(layoutError)} <button class="flat" data-a="refresh-layout">重新检测</button></div>`
+      ? `<div role="alert" class="layout-error">${esc(layoutError)} <button class="flat" data-a="refresh-layout">${tr('重新检测', 'Rescan')}</button></div>`
       : '') +
     (page === 'settings'
       ? settings()
@@ -663,7 +770,7 @@ function render() {
 function modal(title, content, button, run, danger = false) {
   if (dialog.open) dialog.close();
   dialog.innerHTML = `<h2>${esc(title)}</h2>${content}<p id="problem" class="danger"></p>
- <div class="actions"><button class="btn" id="cancel">取消</button><button id="ok" class="btn ${danger ? 'danger' : 'primary'}">${esc(button)}</button></div>`;
+ <div class="actions"><button class="btn" id="cancel">${tr('取消', 'Cancel')}</button><button id="ok" class="btn ${danger ? 'danger' : 'primary'}">${esc(button)}</button></div>`;
   dialog.showModal();
   $('#cancel').onclick = () => dialog.close();
   $('#ok').onclick = async () => {
@@ -680,12 +787,12 @@ function modal(title, content, button, run, danger = false) {
 }
 function createVirtual() {
   modal(
-    '新建虚拟屏',
-    `<p>输入桌面逻辑尺寸。虚拟屏以 60 Hz 运行，退出应用时自动移除。</p>
- <div class="flex"><input id="vw" aria-label="宽度" type="number" min="480" value="1920"><span style="margin-top:12px">×</span><input id="vh" aria-label="高度" type="number" min="320" value="1080"></div>
- <div class="setting"><label><input id="dpi" type="checkbox" checked> HiDPI 双倍渲染</label><span class="sub" id="virtualSize"></span></div>
- <p>使用系统的非公开接口。开启后桌面排列可能变化。</p>`,
-    '创建',
+    tr('新建虚拟屏', 'New Virtual Display'),
+    `<p>${tr('输入桌面逻辑尺寸。虚拟屏以 60 Hz 运行，退出应用时自动移除。', 'Enter the desktop size in points. The virtual display runs at 60 Hz and is removed when you quit.')}</p>
+ <div class="flex"><input id="vw" aria-label="${tr('宽度', 'Width')}" type="number" min="480" value="1920"><span style="margin-top:12px">×</span><input id="vh" aria-label="${tr('高度', 'Height')}" type="number" min="320" value="1080"></div>
+ <div class="setting"><label><input id="dpi" type="checkbox" checked> ${tr('HiDPI 双倍渲染', 'HiDPI (2× rendering)')}</label><span class="sub" id="virtualSize"></span></div>
+ <p>${tr('使用系统的非公开接口。开启后桌面排列可能变化。', 'This uses a private macOS interface and may change your display arrangement.')}</p>`,
+    tr('创建', 'Create'),
     async () => {
       const id = await cmd('virtual', {
         w: +$('#vw').value,
@@ -700,7 +807,8 @@ function createVirtual() {
   );
   const update = () => {
     const n = $('#dpi').checked ? 2 : 1;
-    $('#virtualSize').textContent = `${$('#vw').value * n} × ${$('#vh').value * n} 像素`;
+    $('#virtualSize').textContent =
+      `${$('#vw').value * n} × ${$('#vh').value * n} ${tr('像素', 'pixels')}`;
   };
   ['vw', 'vh', 'dpi'].forEach((k) => ($('#' + k).oninput = update));
   update();
@@ -716,10 +824,15 @@ function trial(status) {
     return;
   }
   if (trialTimer) return;
-  dialog.innerHTML =
-    '<h2>保留新的显示模式？</h2><p id="time"></p><div class="actions"><button id="undo" class="btn">立即还原</button><button id="keep" class="btn primary">保留</button></div>';
+  dialog.innerHTML = `<h2>${tr('保留新的显示模式？', 'Keep this display mode?')}</h2><p id="time"></p><div class="actions"><button id="undo" class="btn">${tr('立即还原', 'Revert Now')}</button><button id="keep" class="btn primary">${tr('保留', 'Keep')}</button></div>`;
   dialog.showModal();
-  const update = (t) => ($('#time').textContent = `${Math.ceil(t / 1000)} 秒内未确认会自动还原。`);
+  const update = (t) => {
+    const n = Math.ceil(t / 1000);
+    $('#time').textContent = tr(
+      `${n} 秒内未确认会自动还原。`,
+      `Reverting in ${n} ${n === 1 ? 'second' : 'seconds'} unless you choose Keep.`,
+    );
+  };
   update(status.remaining);
   const finish = async (op) => {
     clearInterval(trialTimer);
@@ -778,7 +891,7 @@ async function refresh(wanted, checkingPower = false) {
   const [list, prefs] = await Promise.all([cmd('list'), cmd('settings')]);
   if (token !== scan) return;
   state = list;
-  system = prefs;
+  setSystem(prefs);
   if (list.warning) toast(list.warning);
   const pick =
     state.displays.find((x) =>
@@ -813,10 +926,14 @@ window.openFromMenu = async ({ page: dest, id, uuid, mode }) => {
     render();
     await refresh(id);
     if (dialog.open || switching || trialTimer) return;
-    if (uuid && (d?.id !== id || d?.uuid !== uuid)) throw Error('显示器已变更，请重新选择');
+    if (uuid && (d?.id !== id || d?.uuid !== uuid))
+      throw Error(tr('显示器已变更，请重新选择', 'The display changed. Select it again.'));
     if (dest === 'virtual') return createVirtual();
     if (dest !== 'modes' || mode == null) return;
-    if (!uuid || !d.modes.some((m) => m.id === mode)) throw Error('显示模式已失效，请重新选择');
+    if (!uuid || !d.modes.some((m) => m.id === mode))
+      throw Error(
+        tr('显示模式已失效，请重新选择', 'This mode is no longer available. Choose another mode.'),
+      );
     trial(await target('mode', { mode }, d));
   } catch (e) {
     report(e);
@@ -825,7 +942,7 @@ window.openFromMenu = async ({ page: dest, id, uuid, mode }) => {
 window.toggleSystem = async (k) => {
   try {
     if (k === 'sync') state.sync = await cmd('sync', { value: !state.sync });
-    else system = await cmd(k, { value: !system[k] });
+    else setSystem(await cmd(k, { value: !system[k] }));
     render();
   } catch (e) {
     report(e);
@@ -842,8 +959,8 @@ window.shortcut = async (i) => {
     }
     toast(
       value.errors.length
-        ? value.errors.join('，')
-        : `${value.name} · ${key === 'brightness' ? '亮度' : '音量'} ${value.value}%`,
+        ? value.errors.join(tr('，', ' · '))
+        : `${value.name} · ${key === 'brightness' ? tr('亮度', 'Brightness') : tr('音量', 'Volume')} ${value.value}%`,
     );
   } catch (e) {
     report(e);
@@ -858,7 +975,7 @@ async function tone(t, x = d) {
 }
 async function hardware(key, value, x = d) {
   const r = await target('hardware', { key, value }, x);
-  if (r.errors.length) toast(r.errors.join('，'));
+  if (r.errors.length) toast(r.errors.join(tr('，', ' · ')));
   if (x === d && hw) {
     hw[key] = value;
     if (key === 'mute' || key === 'input') render();
@@ -869,7 +986,12 @@ async function hardware(key, value, x = d) {
           const n = await target('inspect', {}, x);
           if (x !== d || hw[key] !== value) return;
           if (n[key] != null && Math.abs(n[key] - value) > (key === 'mute' ? 0 : 1))
-            toast('显示器返回的数值与请求不同，已按实际值更新。');
+            toast(
+              tr(
+                '显示器返回的数值与请求不同，已按实际值更新。',
+                'The display reported a different value. Its current value is shown.',
+              ),
+            );
           hw = n;
           if (page === 'device' && ['light', 'sound'].includes(tab) && !dragging) render();
         } catch (e) {
@@ -924,8 +1046,14 @@ function previewDrop(e) {
   const preview = screens.map((s) => (s === screen ? { ...s, ...pos } : s));
   container.querySelector('.tiles').innerHTML = mapTiles(preview, screen.id);
   $('#layoutHint').textContent = screen.main
-    ? '保留主屏身份，移动其他屏幕的相对位置。松开应用，Esc 取消。'
-    : `位置 (${pos.x}, ${pos.y})　松开应用，Esc 取消`;
+    ? tr(
+        '保留主屏身份，移动其他屏幕的相对位置。松开应用，Esc 取消。',
+        'The main display stays main. Release to move the others, or press Esc to cancel.',
+      )
+    : tr(
+        `位置 (${pos.x}, ${pos.y})　松开应用，Esc 取消`,
+        `Position (${pos.x}, ${pos.y}) · Release to apply or press Esc to cancel`,
+      );
 }
 function endDrop(commit) {
   const drag = layoutDrag;
@@ -984,7 +1112,9 @@ main.addEventListener('change', async (e) => {
     val = +el.value,
     x = d;
   try {
-    if (k) {
+    if (el.id === 'language') {
+      await changeLanguage(el.value);
+    } else if (k) {
       dragging = false;
       if (['contrast', 'volume', 'brightness'].includes(k)) await hardware(k, val);
       else {
@@ -1009,12 +1139,12 @@ main.addEventListener('change', async (e) => {
     } else if (el.id === 'inputSource') {
       el.value = hw.input;
       modal(
-        '切换到 ' + inputs[val] + '？',
-        '<p>连接可能立即中断。请先确认目标设备已连接，并确保可以通过显示器实体按键切回。</p>',
-        '切换输入源',
+        tr(`切换到 ${inputs[val]}？`, `Switch to ${inputs[val]}?`),
+        `<p>${tr('连接可能立即中断。请先确认目标设备已连接，并确保可以通过显示器实体按键切回。', 'Video may stop immediately. Make sure the other device is connected and you can switch back using the monitor’s buttons.')}</p>`,
+        tr('切换输入源', 'Switch Input'),
         async () => {
           await hardware('input', val, x);
-          toast('已发送输入源切换指令。');
+          toast(tr('已发送输入源切换指令。', 'Input change requested.'));
         },
         true,
       );
@@ -1027,7 +1157,7 @@ main.addEventListener('change', async (e) => {
       star.classList.toggle('on', !!on);
       star.innerHTML = icon('star', 17, on);
       btn.disabled = val === d.current.id || !!d.mirror;
-      btn.textContent = val === d.current.id ? '当前' : '试用';
+      btn.textContent = val === d.current.id ? tr('当前', 'Current') : tr('试用', 'Try');
     }
   } catch (err) {
     render();
@@ -1080,7 +1210,7 @@ async function act(btn) {
   if (['refresh', 'power-refresh', 'refresh-roles', 'refresh-layout'].includes(a)) {
     layoutError = roleError = powerError = '';
     await refresh();
-    toast('已重新检测显示器');
+    toast(tr('已重新检测显示器', 'Displays refreshed.'));
     return;
   }
   if (a === 'arrange' || a === 'settings') {
@@ -1098,7 +1228,7 @@ async function act(btn) {
   if (['sync', 'awake', 'hotkeys'].includes(a)) return window.toggleSystem(a);
   if (a === 'pip') return cmd('pip');
   if (a === 'edid') {
-    if (await target('edid')) toast('已导出显示器 EDID');
+    if (await target('edid')) toast(tr('已导出显示器 EDID', 'Display EDID exported.'));
     return;
   }
   if (a === 'virtual') return createVirtual();
@@ -1142,20 +1272,20 @@ async function act(btn) {
     const catalog = await target('profiles', {}, x);
     if (x !== d) return;
     modal(
-      '颜色描述文件',
-      `<p>正在使用 ${esc(catalog.current || '系统默认')}。</p>
-   <select id="icc" style="margin:14px 0;width:100%;max-width:100%" aria-label="选择 ICC 描述文件">
-   <option value="" disabled selected>选择新的描述文件</option>
-   <option value="-1">恢复系统默认关联</option>
+      tr('颜色描述文件', 'Color Profile'),
+      `<p>${tr(`正在使用 ${esc(catalog.current || '系统默认')}。`, `Currently using ${esc(catalog.current || 'System default')}.`)}</p>
+   <select id="icc" style="margin:14px 0;width:100%;max-width:100%" aria-label="${tr('选择 ICC 描述文件', 'Choose an ICC profile')}">
+   <option value="" disabled selected>${tr('选择新的描述文件', 'Choose a new profile')}</option>
+   <option value="-1">${tr('恢复系统默认关联', 'Restore System Default')}</option>
    ${catalog.choices.map((s, i) => `<option value="${i}">${esc(s)}</option>`).join('')}</select>
-   <p>此操作修改「${esc(name(x))}」的系统颜色设置，退出 LumaDesk 后仍会生效。切换前将清除当前屏幕的临时调色。</p>`,
-      '应用到此屏幕',
+   <p>${tr(`此操作修改「${esc(name(x))}」的系统颜色设置，退出 LumaDesk 后仍会生效。切换前将清除当前屏幕的临时调色。`, `This changes the macOS color profile for ${esc(name(x))} even after you quit. Switching profiles clears temporary color adjustments on this display.`)}</p>`,
+      tr('应用到此屏幕', 'Apply to Display'),
       async () => {
         const v = $('#icc').value;
-        if (v === '') throw new Error('请选择描述文件');
+        if (v === '') throw new Error(tr('请选择描述文件', 'Choose a color profile.'));
         try {
           await target('profile', { name: v === '-1' ? null : catalog.choices[+v] }, x);
-          toast('已向系统提交颜色描述文件设置');
+          toast(tr('已向系统提交颜色描述文件设置', 'Color profile sent to macOS.'));
         } finally {
           await refresh();
         }
@@ -1165,12 +1295,18 @@ async function act(btn) {
   }
   if (a === 'save') {
     modal(
-      '保存色彩预设',
-      '<p>包括软件亮度、色温和 RGB 增益。所有显示器都可以使用。</p><input id="pname" maxlength="24" placeholder="预设名称" aria-label="预设名称">',
-      '保存',
+      tr('保存色彩预设', 'Save Color Preset'),
+      `<p>${tr('包括软件亮度、色温和 RGB 增益。所有显示器都可以使用。', 'Save software brightness, color temperature, and RGB gain for use on any display.')}</p><input id="pname" maxlength="24" placeholder="${tr('预设名称', 'Preset name')}" aria-label="${tr('预设名称', 'Preset name')}">`,
+      tr('保存', 'Save'),
       async () => {
         const name = $('#pname').value.trim();
-        if (Object.hasOwn(state.library.presets, name)) throw new Error('已有同名预设，请换个名称');
+        if (Object.hasOwn(state.library.presets, name))
+          throw new Error(
+            tr(
+              '已有同名预设，请换个名称',
+              'A preset with this name already exists. Choose another name.',
+            ),
+          );
         state.library = await target('preset', { name, tone: x.tone }, x);
         render();
       },
@@ -1183,9 +1319,9 @@ async function act(btn) {
   }
   if (a === 'delete') {
     modal(
-      '删除预设？',
-      `<p>将移除「${esc(profile)}」，当前画面保持不变。</p>`,
-      '删除',
+      tr('删除预设？', 'Delete preset?'),
+      `<p>${tr(`将移除「${esc(profile)}」，当前画面保持不变。`, `Delete “${esc(profile)}” and leave the current colors unchanged.`)}</p>`,
+      tr('删除', 'Delete'),
       async () => {
         state.library = await target('delete', { name: profile }, x);
         render();
@@ -1212,14 +1348,14 @@ async function act(btn) {
       params = { x: $('#posX').valueAsNumber, y: $('#posY').valueAsNumber };
     }
     const message = {
-      remove: '移除虚拟屏',
-      main: '更换主屏',
-      move: '移动副屏',
-      position: '移动副屏',
+      remove: tr('移除虚拟屏', 'Remove Virtual Display'),
+      main: tr('更换主屏', 'Change Main Display'),
+      move: tr('移动副屏', 'Move Secondary Display'),
+      position: tr('移动副屏', 'Move Secondary Display'),
     }[a];
     modal(
-      message + '？',
-      `<p>将调整「${esc(name(x))}」，桌面窗口的位置可能发生变化。</p>`,
+      message + tr('？', '?'),
+      `<p>${tr(`将调整「${esc(name(x))}」，桌面窗口的位置可能发生变化。`, `Changing ${esc(name(x))} may move windows on your desktop.`)}</p>`,
       message,
       async () => {
         if (op === 'main') return changeScreens('main', x);

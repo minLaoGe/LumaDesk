@@ -90,7 +90,13 @@ impl Api {
             })
         })
         .as_ref()
-        .ok_or_else(|| "此版本的 macOS 未提供副屏开关接口".into())
+        .ok_or_else(|| {
+            tr(
+                "此版本的 macOS 未提供副屏开关接口",
+                "This version of macOS cannot switch secondary displays on or off",
+            )
+            .into()
+        })
     }
 
     fn slots(&self) -> Result<Vec<u32>, String> {
@@ -98,10 +104,14 @@ impl Api {
         let mut n = 0;
         check(
             unsafe { (self.enumerate)(ids.len() as u32, ids.as_mut_ptr(), &mut n) },
-            "读取显示器通道",
+            tr("读取显示器通道", "read display channels"),
         )?;
         if n as usize >= ids.len() {
-            return Err("无法取得完整显示器列表".into());
+            return Err(tr(
+                "无法取得完整显示器列表",
+                "Could not retrieve the full display list",
+            )
+            .into());
         }
         Ok(ids[..n as usize]
             .iter()
@@ -157,9 +167,9 @@ impl Api {
             check(
                 unsafe { (self.enable)(config, id, enabled) },
                 if enabled {
-                    "恢复副屏"
+                    tr("恢复副屏", "reconnect the secondary display")
                 } else {
-                    "关闭副屏"
+                    tr("关闭副屏", "disconnect the secondary display")
                 },
             )
         })
@@ -223,8 +233,8 @@ impl Saved {
             {
                 Ok(*id)
             }
-            [] => Err("未找到原副屏，请检查连接或重新插拔视频线".into()),
-            _ => Err("无法唯一识别原副屏，请检查连接后重试".into()),
+            [] => Err(tr("未找到原副屏，请检查连接或重新插拔视频线", "Could not find the original secondary display. Check the connection or reconnect the video cable.").into()),
+            _ => Err(tr("无法唯一识别原副屏，请检查连接后重试", "Could not identify the original secondary display unambiguously. Check the connection and try again.").into()),
         }
     }
     fn resolve(&self, api: &Api) -> Result<u32, String> {
@@ -235,7 +245,11 @@ impl Saved {
             .collect::<Vec<_>>();
         let id = self.locate(&slots)?;
         if unsafe { CGDisplayIsOnline(id) == 1 } && identity(id, self.tag.builtin).0 != self.uuid {
-            return Err("原副屏的设备标识已改变，请重新检测".into());
+            return Err(tr(
+                "原副屏的设备标识已改变，请重新检测",
+                "The secondary display's hardware ID has changed. Scan for displays again.",
+            )
+            .into());
         }
         Ok(id)
     }
@@ -254,7 +268,11 @@ impl Saved {
         Panel::Absent
     }
     fn restore(&self, api: &Api) -> Result<(), String> {
-        let mut reason = "系统尚未重新连接副屏".to_string();
+        let mut reason = tr(
+            "系统尚未重新连接副屏",
+            "macOS has not reconnected the secondary display",
+        )
+        .to_string();
         for _ in 0..3 {
             if self.status() == Panel::Ready {
                 return Ok(());
@@ -266,7 +284,9 @@ impl Saved {
                 }
                 api.change(id, true, || {
                     if self.resolve(api)? != id {
-                        return Err("显示器连接已变更".into());
+                        return Err(
+                            tr("显示器连接已变更", "The display connection has changed").into()
+                        );
                     }
                     Ok(())
                 })
@@ -280,8 +300,9 @@ impl Saved {
                 return Ok(());
             }
         }
-        Err(format!(
+        Err(tr_format!(
             "{}：{reason}。请检查线缆或打开笔记本上盖后重试。",
+            "{} — {reason}\nCheck the cable or open the laptop lid and try again.",
             self.name
         ))
     }
@@ -368,16 +389,20 @@ fn allowed(
 ) -> Result<u32, String> {
     let d = find(screens, target)?;
     if d.main {
-        return Err("主屏不能关闭".into());
+        return Err(tr("主屏不能关闭", "The main display cannot be turned off").into());
     }
     if owned.contains(&d.id) {
-        return Err("虚拟屏请使用移除功能".into());
+        return Err(tr("虚拟屏请使用移除功能", "Use Remove for virtual displays").into());
     }
     if d.mirror.is_some() || screens.iter().any(|x| x.mirror == Some(d.id)) {
-        return Err("请先解除镜像".into());
+        return Err(tr("请先解除镜像", "Stop mirroring first").into());
     }
     if !usable(d.id) || d.uuid.starts_with("cg-") {
-        return Err("副屏未唤醒或无法确认其物理连接".into());
+        return Err(tr(
+            "副屏未唤醒或无法确认其物理连接",
+            "The secondary display is asleep or its physical connection could not be verified",
+        )
+        .into());
     }
     screens
         .iter()
@@ -385,7 +410,13 @@ fn allowed(
             s.main && s.id != target && !owned.contains(&s.id) && s.mirror.is_none() && usable(s.id)
         })
         .map(|s| s.id)
-        .ok_or("请保留一台已唤醒且独立工作的实体主屏".into())
+        .ok_or(
+            tr(
+                "请保留一台已唤醒且独立工作的实体主屏",
+                "Keep an independent physical main display awake and connected",
+            )
+            .into(),
+        )
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -411,7 +442,7 @@ fn session() -> Result<String, String> {
             || len == 0
             || len > boot.len()
         {
-            return Err("无法确认当前登录会话，已停用关闭副屏功能".into());
+            return Err(tr("无法确认当前登录会话，已停用关闭副屏功能", "Unable to verify the current login session. Turning off secondary displays is disabled.").into());
         }
     }
     Ok(format!(
@@ -421,10 +452,11 @@ fn session() -> Result<String, String> {
 }
 
 fn path() -> Result<PathBuf, String> {
-    Ok(
-        PathBuf::from(std::env::var_os("HOME").ok_or("缺少用户目录")?)
-            .join("Library/Application Support/LumaDesk/suspended.json"),
+    Ok(PathBuf::from(
+        std::env::var_os("HOME")
+            .ok_or(tr("缺少用户目录", "Could not locate the home directory"))?,
     )
+    .join("Library/Application Support/LumaDesk/suspended.json"))
 }
 
 impl Power {
@@ -438,8 +470,12 @@ impl Power {
         let current = session()?;
         match std::fs::read(path()?) {
             Ok(bytes) => {
-                let previous: Self =
-                    serde_json::from_slice(&bytes).map_err(|_| "无法读取副屏恢复记录")?;
+                let previous: Self = serde_json::from_slice(&bytes).map_err(|_| {
+                    tr(
+                        "无法读取副屏恢复记录",
+                        "Could not read the secondary display recovery record",
+                    )
+                })?;
                 if previous.session == current {
                     self.saved = previous.saved
                 }
@@ -452,7 +488,11 @@ impl Power {
     }
     fn persist(&self) -> Result<(), String> {
         if self.session.is_empty() {
-            return Err("当前会话的恢复功能尚未就绪".into());
+            return Err(tr(
+                "当前会话的恢复功能尚未就绪",
+                "Display recovery is not ready for this login session",
+            )
+            .into());
         }
         let file = path()?;
         let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
@@ -470,7 +510,12 @@ impl Power {
                 f.sync_all()
             })
             .and_then(|_| std::fs::rename(&tmp, &file))
-            .map_err(|e| format!("无法保存副屏恢复记录：{e}"))
+            .map_err(|e| {
+                tr_format!(
+                    "无法保存副屏恢复记录：{e}",
+                    "Could not save the secondary display recovery record ({e})"
+                )
+            })
     }
     pub fn rows(&self) -> Value {
         Value::Array(
@@ -487,7 +532,7 @@ impl Power {
             Err(e) => return Some(e),
         };
         if self.session.is_empty() {
-            return Some("恢复功能尚未就绪".into());
+            return Some(tr("恢复功能尚未就绪", "Display recovery is not ready").into());
         }
         allowed(screens, id, owned, |i| api.eligible(i)).err()
     }
@@ -512,7 +557,11 @@ impl Power {
             tag: Tag::read(d.id),
         };
         if saved.resolve(api)? != d.id || saved.status() != Panel::Ready {
-            return Err("副屏标识已变化，请重新检测".into());
+            return Err(tr(
+                "副屏标识已变化，请重新检测",
+                "The secondary display ID has changed. Scan for displays again.",
+            )
+            .into());
         }
         self.saved.push(saved.clone());
         if let Err(e) = self.persist() {
@@ -529,7 +578,11 @@ impl Power {
                 || Tag::read(d.id) != saved.tag
                 || saved.status() != Panel::Ready
             {
-                return Err("屏幕状态已变化，未关闭副屏".into());
+                return Err(tr(
+                    "屏幕状态已变化，未关闭副屏",
+                    "The display state changed. The secondary display was left on.",
+                )
+                .into());
             }
             checked = true;
             Ok(())
@@ -554,12 +607,16 @@ impl Power {
             Disconnect::LostMain => {
                 saved.restore(api)?;
                 self.prune()?;
-                Err("主屏连接发生变化，已恢复副屏".into())
+                Err(tr(
+                    "主屏连接发生变化，已恢复副屏",
+                    "The main display connection changed. The secondary display has been restored.",
+                )
+                .into())
             }
             Disconnect::Unconfirmed => {
                 self.prune()?;
                 result?;
-                Err("系统未确认副屏已关闭，请重新检测显示器".into())
+                Err(tr("系统未确认副屏已关闭，请重新检测显示器", "macOS did not confirm that the secondary display is off. Scan for displays again.").into())
             }
         }
     }
@@ -568,7 +625,10 @@ impl Power {
             .saved
             .iter()
             .find(|s| s.id == id && s.uuid == uuid)
-            .ok_or("没有对应的副屏恢复记录")?;
+            .ok_or(tr(
+                "没有对应的副屏恢复记录",
+                "No matching secondary display recovery record",
+            ))?;
         saved.restore(Api::get()?)?;
         self.prune()
     }
@@ -584,7 +644,7 @@ impl Power {
             .collect::<Vec<_>>();
         self.prune()?;
         if !errors.is_empty() {
-            return Err(errors.join("，"));
+            return Err(errors.join(tr("，", "\n")));
         }
         Ok(())
     }

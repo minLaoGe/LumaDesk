@@ -1,5 +1,6 @@
 //! ColorSync's profile repository and per-user default display associations.
 //! Never treat a name supplied by a caller as a file path or URL.
+use crate::i18n::{tr, tr_format};
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr::{addr_of, addr_of_mut, null, null_mut};
@@ -81,7 +82,13 @@ impl Owned {
             addr_of!(kCFTypeDictionaryKeyCallBacks).cast(),
             addr_of!(kCFTypeDictionaryValueCallBacks).cast(),
         ))
-        .ok_or_else(|| "无法创建 ColorSync 参数".into())
+        .ok_or_else(|| {
+            tr(
+                "无法创建 ColorSync 参数",
+                "Could not create ColorSync options",
+            )
+            .into()
+        })
     }
 }
 impl Drop for Owned {
@@ -109,14 +116,18 @@ unsafe fn string(s: Ref) -> Option<String> {
 fn device(id: u32) -> Result<Owned, String> {
     unsafe {
         if id == 0 || CGDisplayIsOnline(id) == 0 {
-            return Err("显示器不在线".into());
+            return Err(tr("显示器不在线", "The display is offline").into());
         }
-        let uuid = Owned::new(CGDisplayCreateUUIDFromDisplayID(id)).ok_or("无法识别显示器")?;
+        let uuid = Owned::new(CGDisplayCreateUUIDFromDisplayID(id))
+            .ok_or(tr("无法识别显示器", "Could not identify the display"))?;
         let _info = Owned::new(ColorSyncDeviceCopyDeviceInfo(
             kColorSyncDisplayDeviceClass,
             uuid.0,
         ))
-        .ok_or("显示器尚未注册到 ColorSync")?;
+        .ok_or(tr(
+            "显示器尚未注册到 ColorSync",
+            "The display is not registered with ColorSync",
+        ))?;
         Ok(uuid)
     }
 }
@@ -176,7 +187,7 @@ fn labels(names: &[(&str, &str)]) -> Vec<String> {
         .iter()
         .map(|&(name, file)| {
             if counts[name] > 1 {
-                format!("{name}（{file}）")
+                tr_format!("{name}（{file}）", "{name} ({file})")
             } else {
                 name.to_owned()
             }
@@ -203,7 +214,11 @@ impl Catalog {
                 &mut error,
             );
             if let Some(_err) = Owned::new(error) {
-                return Err("ColorSync 无法读取已安装的描述文件".into());
+                return Err(tr(
+                    "ColorSync 无法读取已安装的描述文件",
+                    "ColorSync could not read the installed profiles",
+                )
+                .into());
             }
         }
         let names = entries
@@ -226,12 +241,20 @@ impl Catalog {
     }
     fn get(&self, label: &str) -> Result<Ref, String> {
         if self.repeated.iter().any(|s| s == label) {
-            return Err("存在重名描述文件，请选择带文件名的唯一项".into());
+            return Err(tr("存在重名描述文件，请选择带文件名的唯一项", "Several profiles share this name. Select a unique entry that includes the filename.").into());
         }
         match self.by_label.get(label) {
             Some(Some(url)) => Ok(url.0),
-            None => Err("未找到该 RGB 显示描述文件，请刷新列表".into()),
-            Some(None) => Err("多个颜色描述文件的名称和文件名均相同，无法唯一选择".into()),
+            None => Err(tr(
+                "未找到该 RGB 显示描述文件，请刷新列表",
+                "Could not find the RGB display profile. Refresh the list.",
+            )
+            .into()),
+            Some(None) => Err(tr(
+                "多个颜色描述文件的名称和文件名均相同，无法唯一选择",
+                "Multiple profiles share the same name and filename. Choose another profile.",
+            )
+            .into()),
         }
     }
     unsafe fn current(&self, id: u32) -> Option<String> {
@@ -274,10 +297,18 @@ pub fn apply(display: u32, name: Option<&str>) -> Result<(), String> {
             None => Owned::dictionary(kColorSyncDeviceDefaultProfileID, kCFNull)?,
         };
         if !equal(device(display)?.0, uuid.0) {
-            return Err("显示器已更换，请重新选择".into());
+            return Err(tr(
+                "显示器已更换，请重新选择",
+                "The display has changed. Select it again.",
+            )
+            .into());
         }
         if !ColorSyncDeviceSetCustomProfiles(kColorSyncDisplayDeviceClass, uuid.0, info.0) {
-            return Err("ColorSync 拒绝更改此显示器的颜色描述文件".into());
+            return Err(tr(
+                "ColorSync 拒绝更改此显示器的颜色描述文件",
+                "ColorSync declined the profile change for this display",
+            )
+            .into());
         }
         Ok(())
     }

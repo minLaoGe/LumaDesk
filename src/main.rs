@@ -4,13 +4,20 @@ mod controls;
 mod ddc;
 mod display;
 mod engine;
+mod i18n;
 mod profiles;
 
 use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
 
 extern "C" {
+    fn ld_init_language(allow_override: i32) -> i32;
     fn ld_run(html: *const c_char, menu: *const c_char, preview: *const c_char);
+}
+
+#[no_mangle]
+extern "C" fn ld_set_english(english: i32) {
+    i18n::set_english(english != 0);
 }
 
 // One serialized queue in AppKit calls this entry point. No user-provided code is evaluated.
@@ -19,12 +26,18 @@ unsafe extern "C" fn ld_request(input: *const c_char) -> *mut c_char {
     let request = std::panic::catch_unwind(|| -> Result<Value, String> {
         let bytes = CStr::from_ptr(input).to_bytes();
         if bytes.len() > 16384 {
-            return Err("命令过长".into());
+            return Err(i18n::tr("命令过长", "Command too long").into());
         }
         let value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         engine::request(&value)
     })
-    .unwrap_or_else(|_| Err("处理请求失败，请重新检测显示器".into()));
+    .unwrap_or_else(|_| {
+        Err(i18n::tr(
+            "处理请求失败，请重新检测显示器",
+            "Request failed. Detect displays again.",
+        )
+        .into())
+    });
     let result = match request {
         Ok(data) => json!({"ok":true,"data":data}),
         Err(error) => json!({"ok":false,"error":error}),
@@ -41,13 +54,19 @@ fn main() {
         .skip(1)
         .filter(|s| !s.starts_with("-psn_"))
         .collect::<Vec<_>>();
-    let arrange = args.first().is_some_and(|arg| arg == "--arrange");
-    let menu_start = args.first().is_some_and(|arg| arg == "--menu");
-    let launch = &args[usize::from(arrange || menu_start)..];
-    if launch.is_empty() || launch == ["--awake"] || (launch.len() == 2 && launch[0] == "--preview")
-    {
+    let (page, launch) = match args.first().map(String::as_str) {
+        Some("--arrange") => ("arrange", &args[1..]),
+        Some("--settings") => ("settings", &args[1..]),
+        Some("--menu") => ("device", &args[1..]),
+        _ => ("device", &args[..]),
+    };
+    let preview = launch.len() == 2 && launch[0] == "--preview";
+    let gui = launch.is_empty() || launch == ["--awake"] || preview;
+    // The CLI and read-only previews may override the saved preference for one invocation.
+    ld_set_english(unsafe { ld_init_language(i32::from(!gui || preview)) });
+    if gui {
         let html = include_str!("../ui/index.html")
-            .replace("/*START*/", if arrange { "arrange" } else { "device" })
+            .replace("/*START*/", page)
             .replace("/*STYLE*/", include_str!("../ui/app.css"))
             .replace(
                 "/*SCRIPT*/",

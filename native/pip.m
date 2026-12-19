@@ -5,6 +5,8 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <math.h>
 
+extern NSString *LDText(NSString *zh, NSString *en);
+
 @interface LDPreview
     : NSObject <SCContentSharingPickerObserver, SCStreamDelegate, SCStreamOutput, NSWindowDelegate>
 @property(nonatomic, strong) NSPanel *panel;
@@ -44,6 +46,10 @@ void ld_pip(void) {
                                            selector:@selector(terminating:)
                                                name:NSApplicationWillTerminateNotification
                                              object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(languageChanged:)
+                                               name:@"LDLanguageChanged"
+                                             object:nil];
     picker.active = YES;
     [picker present];
 }
@@ -73,9 +79,13 @@ void ld_pip(void) {
                    (error.code == SCStreamErrorUserStopped || error.code == SCStreamErrorUserDeclined)))
         return;
     NSAlert *alert = [NSAlert new];
-    alert.messageText = @"无法继续画中画预览";
+    alert.messageText = LDText(@"无法继续画中画预览", @"Picture in Picture could not continue");
     alert.informativeText = error.localizedDescription;
     [alert runModal];
+}
+
+- (void)languageChanged:(NSNotification *)note {
+    self.panel.title = LDText(@"画中画 · 本地预览", @"Picture in Picture · Local Preview");
 }
 
 - (void)terminating:(NSNotification *)note {
@@ -124,7 +134,8 @@ void ld_pip(void) {
                                                   code:SCStreamErrorNoCaptureSource
                                               userInfo:@{
                                                   NSLocalizedDescriptionKey :
-                                                      @"选中的内容已不可用，请重新选择显示器或窗口。"
+                                                      LDText(@"选中的内容已不可用，请重新选择显示器或窗口。",
+                                                             @"The selection is no longer available. Choose a display or window again.")
                                               }]];
         return;
     }
@@ -152,7 +163,7 @@ void ld_pip(void) {
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
                     backing:NSBackingStoreBuffered
                       defer:NO];
-    self.panel.title = @"画中画 · 本地预览";
+    [self languageChanged:nil];
     self.panel.delegate = self;
     self.panel.releasedWhenClosed = NO;
     self.panel.floatingPanel = YES;
@@ -184,7 +195,7 @@ void ld_pip(void) {
     config.capturesAudio = NO;
     if (@available(macOS 15.0, *))
         config.captureMicrophone = NO;
-    config.streamName = @"画中画 · 本地预览";
+    config.streamName = self.panel.title;
     SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
     NSError *error = nil;
     if (![stream addStreamOutput:self

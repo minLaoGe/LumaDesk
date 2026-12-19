@@ -1,5 +1,6 @@
 //! Apple Silicon DDC/CI. See docs/ddc.md for the wire protocol and platform notes.
 //! These calls block. Use a worker queue, never the AppKit event loop.
+use crate::i18n::{tr, tr_format};
 use std::{
     ffi::{c_char, c_void},
     ptr,
@@ -15,13 +16,17 @@ static BUS: Mutex<()> = Mutex::new(());
 /// controls such as input selection may report zero for their maximum.
 pub fn read(display: u32, code: u8) -> Result<(u16, u16), String> {
     validate(code, None)?;
-    let _guard = BUS.lock().map_err(|_| "DDC 通道已中断")?;
+    let _guard = BUS
+        .lock()
+        .map_err(|_| tr("DDC 通道已中断", "The DDC connection was interrupted"))?;
     Monitor::open(display)?.get(code)
 }
 
 /// Return the complete EDID, including all advertised extension blocks.
 pub fn edid(display: u32) -> Result<Vec<u8>, String> {
-    let _guard = BUS.lock().map_err(|_| "DDC 通道已中断")?;
+    let _guard = BUS
+        .lock()
+        .map_err(|_| tr("DDC 通道已中断", "The DDC connection was interrupted"))?;
     let panel = Monitor::open(display)?;
     let mut bytes = panel.edid;
     // DDC2B can address the first two blocks directly. Read the second
@@ -38,16 +43,23 @@ pub fn edid(display: u32) -> Result<Vec<u8>, String> {
 
 fn complete_edid(mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     if Identity::edid(&bytes).is_none() {
-        return Err("EDID 基础块无效".into());
+        return Err(tr("EDID 基础块无效", "Invalid EDID base block").into());
     }
     let expected = (bytes[126] as usize + 1) * 128;
     if bytes.len() < expected {
-        return Err("读取的 EDID 缺少扩展块".into());
+        return Err(tr(
+            "读取的 EDID 缺少扩展块",
+            "The EDID is missing one or more extension blocks",
+        )
+        .into());
     }
     bytes.truncate(expected);
     for (index, block) in bytes.chunks_exact(128).enumerate().skip(1) {
         if block.iter().all(|&b| b == 0) || block.iter().fold(0u8, |a, &b| a.wrapping_add(b)) != 0 {
-            return Err(format!("EDID 扩展块 {index} 校验失败"));
+            return Err(tr_format!(
+                "EDID 扩展块 {index} 校验失败",
+                "EDID extension block {index} failed validation"
+            ));
         }
     }
     Ok(bytes)
@@ -63,20 +75,30 @@ pub fn write(display: u32, code: u8, value: u16) -> Result<(), String> {
 /// Scale a percentage and send it over the same connection used to read its range.
 pub fn write_percent(display: u32, code: u8, value: u16) -> Result<(), String> {
     if !matches!(code, 0x10 | 0x12 | 0x62) || value > 100 {
-        return Err("只能对亮度、对比度和音量设置 0–100 的百分比".into());
+        return Err(tr(
+            "只能对亮度、对比度和音量设置 0–100 的百分比",
+            "Use a percentage from 0 to 100 for brightness, contrast or volume",
+        )
+        .into());
     }
     set(display, code, value, true)
 }
 
 pub(crate) fn raw(value: u16, max: u16) -> Result<u16, String> {
     if value > 100 || max == 0 {
-        return Err("百分比需在 0–100 之间，设备上限须大于零".into());
+        return Err(tr(
+            "百分比需在 0–100 之间，设备上限须大于零",
+            "Use a percentage from 0 to 100. The display's maximum must be positive.",
+        )
+        .into());
     }
     Ok(((value as u32 * max as u32 + 50) / 100) as u16)
 }
 
 fn set(display: u32, code: u8, mut value: u16, is_percent: bool) -> Result<(), String> {
-    let _guard = BUS.lock().map_err(|_| "DDC 通道已中断")?;
+    let _guard = BUS
+        .lock()
+        .map_err(|_| tr("DDC 通道已中断", "The DDC connection was interrupted"))?;
     let panel = Monitor::open(display)?;
     if matches!(code, 0x10 | 0x12 | 0x62) {
         let (_, limit) = panel.get(code)?;
@@ -84,7 +106,10 @@ fn set(display: u32, code: u8, mut value: u16, is_percent: bool) -> Result<(), S
             value = raw(value, limit)?;
         }
         if value > limit {
-            return Err(format!("数值超出显示器范围 0–{limit}"));
+            return Err(tr_format!(
+                "数值超出显示器范围 0–{limit}",
+                "The display accepts values from 0 to {limit}"
+            ));
         }
     }
     let result = panel.send(&set_packet(code, value));
@@ -98,8 +123,11 @@ fn validate(code: u8, value: Option<u16>) -> Result<(), String> {
         (0x10 | 0x12 | 0x62, _) => Ok(()),
         (0x8d, None | Some(1 | 2)) => Ok(()),
         (0x60, None | Some(1..=0xff)) => Ok(()),
-        (0x60 | 0x8d, _) => Err("输入源或静音参数无效".into()),
-        _ => Err(format!("未开放的 DDC 控制项 0x{code:02X}")),
+        (0x60 | 0x8d, _) => Err(tr("输入源或静音参数无效", "Invalid input or mute setting").into()),
+        _ => Err(tr_format!(
+            "未开放的 DDC 控制项 0x{code:02X}",
+            "Unsupported DDC control 0x{code:02X}"
+        )),
     }
 }
 
@@ -210,18 +238,34 @@ impl Identity {
         if unsafe { CGGetOnlineDisplayList(list.len() as u32, list.as_mut_ptr(), &mut count) } != 0
             || count as usize >= list.len()
         {
-            return Err("无法确认在线显示器列表".into());
+            return Err(tr(
+                "无法确认在线显示器列表",
+                "Could not verify the list of connected displays",
+            )
+            .into());
         }
         let online = &list[..count as usize];
         if !online.contains(&display) {
-            return Err("显示器已断开，请刷新列表".into());
+            return Err(tr(
+                "显示器已断开，请刷新列表",
+                "The display is disconnected. Refresh the list.",
+            )
+            .into());
         }
         if unsafe { CGDisplayIsBuiltin(display) } != 0 {
-            return Err("DDC/CI 仅适用于外接显示器".into());
+            return Err(tr(
+                "DDC/CI 仅适用于外接显示器",
+                "DDC/CI is available only on external displays",
+            )
+            .into());
         }
         let target = Self::from_cg(display);
         if target.vendor == 0 {
-            return Err("显示器缺少硬件标识，无法安全选择 DDC 通道".into());
+            return Err(tr(
+                "显示器缺少硬件标识，无法安全选择 DDC 通道",
+                "The display has no hardware ID. Cannot select a DDC channel safely.",
+            )
+            .into());
         }
         let mut only_model = true;
         for &id in online {
@@ -230,7 +274,11 @@ impl Identity {
             }
             let other = Self::from_cg(id);
             if other == target {
-                return Err("显示器硬件标识重复，无法安全选择 DDC 通道".into());
+                return Err(tr(
+                    "显示器硬件标识重复，无法安全选择 DDC 通道",
+                    "Multiple displays share a hardware ID. Cannot select a DDC channel safely.",
+                )
+                .into());
             }
             if target.same_model(other) {
                 only_model = false;
@@ -266,7 +314,11 @@ impl Api {
                     )
                 };
                 if symbol.is_null() {
-                    return Err(format!("此系统缺少 DDC 接口 {}", $name));
+                    return Err(tr_format!(
+                        "此系统缺少 DDC 接口 {}",
+                        "DDC interface {} is unavailable on this system",
+                        $name
+                    ));
                 }
                 unsafe { std::mem::transmute::<*mut c_void, $ty>(symbol) }
             }};
@@ -335,14 +387,22 @@ impl Monitor {
             .filter(|(id, ..)| target.matches(*id, unique_cg, unique_ddc));
         let (_, service, chip, edid) = matches
             .next()
-            .ok_or("未匹配唯一 DDC 通道，请确认外屏已启用 DDC/CI 且线缆支持")?;
+            .ok_or(tr("未匹配唯一 DDC 通道，请确认外屏已启用 DDC/CI 且线缆支持", "Could not identify a unique DDC channel. Enable DDC/CI on the monitor and check cable support."))?;
         if matches.next().is_some() {
-            return Err("多个 DDC 通道对应同一显示器，已取消操作".into());
+            return Err(tr(
+                "多个 DDC 通道对应同一显示器，已取消操作",
+                "Multiple DDC channels match this display. Operation canceled.",
+            )
+            .into());
         }
         if unsafe { IOIteratorIsValid(iter.0) } == 0
             || (target, unique_cg) != Identity::unique_target(display)?
         {
-            return Err("显示器连接已改变，请刷新后重试".into());
+            return Err(tr(
+                "显示器连接已改变，请刷新后重试",
+                "The display connection has changed. Refresh and try again.",
+            )
+            .into());
         }
         Ok(Self {
             service,
@@ -365,7 +425,10 @@ impl Monitor {
         if status == 0 {
             Ok(())
         } else {
-            Err(format!("DDC 发送失败（0x{status:08X}）"))
+            Err(tr_format!(
+                "DDC 发送失败（0x{status:08X}）",
+                "Could not send the DDC command (0x{status:08X})"
+            ))
         }
     }
 
@@ -394,16 +457,25 @@ impl Monitor {
                 if offset == 0 {
                     continue;
                 }
-                return Err(format!("DDC 读取失败（0x{status:08X}）"));
+                return Err(tr_format!(
+                    "DDC 读取失败（0x{status:08X}）",
+                    "Could not read the DDC response (0x{status:08X})"
+                ));
             }
             match parse(code, reply) {
                 Response::Value(current, max) => return Ok((current, max)),
-                Response::Unsupported => return Err(format!("外屏不支持 DDC 控制项 0x{code:02X}")),
+                Response::Unsupported => {
+                    return Err(tr_format!(
+                        "外屏不支持 DDC 控制项 0x{code:02X}",
+                        "The monitor does not support DDC control 0x{code:02X}"
+                    ))
+                }
                 Response::Invalid => continue,
             }
         }
-        Err(format!(
-            "DDC 0x{code:02X} 未收到有效响应，请检查显示器设置或线缆"
+        Err(tr_format!(
+            "DDC 0x{code:02X} 未收到有效响应，请检查显示器设置或线缆",
+            "No valid response for DDC control 0x{code:02X}. Check the monitor settings and cable."
         ))
     }
 }
@@ -491,7 +563,11 @@ fn proxies() -> Result<Io, String> {
         || unsafe { IOServiceGetMatchingServices(0, matching, &mut iter) } != 0
         || iter == 0
     {
-        return Err("无法获取外屏 DDC 接口".into());
+        return Err(tr(
+            "无法获取外屏 DDC 接口",
+            "Could not access the monitor's DDC interface",
+        )
+        .into());
     }
     Ok(Io(iter))
 }

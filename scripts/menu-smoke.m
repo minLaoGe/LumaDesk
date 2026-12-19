@@ -7,6 +7,9 @@
  Uses a temporary status item and a real WKWebView. No Rust engine or screen capture.
  */
 #import "../native/shell.m"
+static BOOL engineEnglish;
+static NSString *testDomain;
+void ld_set_english(int english) { engineEnglish = english; }
 
 static NSDictionary *screenFixture(unsigned n, BOOL builtin) {
     unsigned w = builtin ? 1728 : 1920, h = builtin ? 1117 : 1080;
@@ -81,7 +84,7 @@ void ld_free(char *s) { free(s); }
 void ld_pip(void) { abort(); }
 
 static Desk *desk;
-static enum { Launch, Open, Closed, Reopen, Collapse, Expand, Expanded, Settings, Routed, Done } phase;
+static enum { Launch, Open, Closed, Reopen, Collapse, Expand, Expanded, Settings, Routed, CheckEnglish, EnglishMenu, CheckChinese, Done } phase;
 static CGFloat collapsed;
 static NSInteger stable;
 
@@ -101,6 +104,16 @@ static void later(void) {
     });
 }
 
+static void chooseLanguage(NSString *choice) {
+    NSString *js = [NSString stringWithFormat:
+        @"(()=>{const el=document.querySelector('#language'); el.value='%@';"
+         "el.dispatchEvent(new Event('change',{bubbles:true}));})()", choice];
+    [desk.web evaluateJavaScript:js completionHandler:^(id value, NSError *error) {
+        if (error)
+            fail(error.localizedDescription);
+    }];
+}
+
 static void poll(void) {
     if (phase == Closed) {
         if (!desk.popover.shown) {
@@ -110,7 +123,7 @@ static void poll(void) {
         later();
         return;
     }
-    BOOL main = phase == Launch || phase == Routed;
+    BOOL main = phase == Launch || phase == Routed || phase == CheckEnglish || phase == CheckChinese;
     WKWebView *web = main ? desk.web : desk.menuWeb;
     if (!web || web.loading || (!main && !desk.popover.shown)) {
         later();
@@ -119,7 +132,7 @@ static void poll(void) {
     NSString *js;
     switch (phase) {
     case Launch:
-        js = @"typeof window.openFromMenu === 'function'";
+        js = @"typeof window.openFromMenu === 'function' && !!document.querySelector('#adj-brightness')";
         break;
     case Open:
     case Reopen:
@@ -142,7 +155,19 @@ static void poll(void) {
               "if(b.disabled)return false;b.click();return true})()";
         break;
     case Routed:
-        js = @"window.routes?.length===1 && window.routes[0]?.page==='settings'";
+        js = @"!!document.querySelector('#language:enabled') && document.querySelector('h1').innerText.includes('设置')";
+        break;
+    case CheckEnglish:
+        js = @"document.documentElement.lang==='en' && document.querySelector('#language:enabled')?.value==='en' "
+              "&& document.querySelector('h1').innerText.includes('Settings')";
+        break;
+    case EnglishMenu:
+        js = @"document.documentElement.lang==='en' && "
+              "document.querySelector('[data-a=settings]')?.innerText.includes('Settings')";
+        break;
+    case CheckChinese:
+        js = @"document.documentElement.lang==='zh-Hans' && document.querySelector('#language:enabled')?.value==='zh-Hans' "
+              "&& document.querySelector('h1').innerText.includes('设置')";
         break;
     default:
         fail(@"Invalid phase");
@@ -205,12 +230,36 @@ static void poll(void) {
                   break;
               case Routed:
                   if (!desk.popover.shown && desk.window.visible) {
-                      phase = Done;
-                      puts("Status button open/close/reopen, auto-size and settings navigation passed.");
-                      [NSApp terminate:nil];
-                      return;
+                      phase = CheckEnglish;
+                      chooseLanguage(@"en");
                   }
                   break;
+              case CheckEnglish:
+                  if (!engineEnglish || ![desk.sleepOption.title isEqual:@"Keep Displays Awake"] ||
+                      ![desk.secondaryOption.title containsString:@"Secondary"] ||
+                      ![desk.selected.title containsString:@"Selected"])
+                      fail(@"English quick menu or engine language did not refresh");
+                  if (!ld_init_language(0) || ![languageChoice isEqual:@"en"])
+                      fail(@"English setting was not saved");
+                  phase = EnglishMenu;
+                  [desk.item.button performClick:nil];
+                  break;
+              case EnglishMenu:
+                  [desk.popover performClose:nil];
+                  phase = CheckChinese;
+                  chooseLanguage(@"zh-Hans");
+                  break;
+              case CheckChinese:
+                  if (engineEnglish || ![desk.sleepOption.title isEqual:@"保持屏幕常亮"] ||
+                      ![desk.secondaryOption.title containsString:@"副屏"] ||
+                      ![desk.selected.title containsString:@"当前"])
+                      fail(@"Chinese quick menu or engine language did not refresh");
+                  if (ld_init_language(0) || ![languageChoice isEqual:@"zh-Hans"])
+                      fail(@"Chinese setting was not saved");
+                  phase = Done;
+                  puts("Status item, resize, settings, live language switches and stored choices passed.");
+                  [NSApp terminate:nil];
+                  return;
               default:
                   fail(@"Unexpected completion");
               }
@@ -218,27 +267,37 @@ static void poll(void) {
           }];
 }
 
+static void clearTestDefaults(void) {
+    @autoreleasepool {
+        [languageDefaults removePersistentDomainForName:testDomain];
+    }
+}
+
+static NSString *fixture(NSString *file) {
+    NSError *error = nil;
+    NSString *text = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:&error];
+    if (!text.length)
+        fail(error.localizedDescription ?: @"Empty fixture");
+    return text;
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         desk = [Desk new];
-        NSError *error = nil;
-        desk.menuPage = [NSString stringWithContentsOfFile:@"ui/menu.html"
-                                                  encoding:NSUTF8StringEncoding
-                                                     error:&error];
-        if (!desk.menuPage.length)
-            fail(error.localizedDescription ?: @"Empty ui/menu.html");
-        NSString *layout = [NSString stringWithContentsOfFile:@"ui/layout.js"
-                                                    encoding:NSUTF8StringEncoding
-                                                       error:&error];
-        if (!layout.length)
-            fail(error.localizedDescription ?: @"Empty ui/layout.js");
-        desk.menuPage = [desk.menuPage stringByReplacingOccurrencesOfString:@"/*LAYOUT*/"
-                                                                withString:layout];
-        desk.page = @"<!doctype html><meta charset=utf-8><title>LumaDesk smoke</title>"
-                     "<script>window.routes=[];window.openFromMenu=(v)=>{window.routes.push(v)};"
-                     "window.webkit.messageHandlers.desk.postMessage({op:'ready'});</script>";
+        testDomain = [@"local.lumadesk.tests." stringByAppendingString:NSUUID.UUID.UUIDString];
+        languageDefaults = [[NSUserDefaults alloc] initWithSuiteName:testDomain];
+        atexit(clearTestDefaults);
+        [languageDefaults setObject:@"zh-Hans" forKey:@"InterfaceLanguage"];
+        ld_init_language(0);
+        NSString *layout = fixture(@"ui/layout.js");
+        desk.menuPage = [fixture(@"ui/menu.html") stringByReplacingOccurrencesOfString:@"/*LAYOUT*/"
+                                                                            withString:layout];
+        NSString *main = [fixture(@"ui/index.html") stringByReplacingOccurrencesOfString:@"/*STYLE*/"
+                                                                              withString:fixture(@"ui/app.css")];
+        NSString *script = [NSString stringWithFormat:@"%@\n%@", layout, fixture(@"ui/app.js")];
+        desk.page = [main stringByReplacingOccurrencesOfString:@"/*SCRIPT*/" withString:script];
         desk.snapshot = @"";
         NSApp.delegate = desk;
         later();

@@ -952,3 +952,86 @@ dialog label {
 .map-caption + .section {
   margin-top: 6px;
 }
+
+/* Leave space for the native language names and longer control labels. */
+.tools > h1 + .card {
+  margin-top: 15px;
+}
+#language {
+  width: 184px;
+  max-width: 53%;
+  height: 33px;
+}
+.tools > .card + p {
+  margin-top: 12px;
+}
+html:lang(en) .adjust {
+  grid-template-columns: 180px minmax(64px, 1fr) 65px;
+  gap: 13px;
+}
+html:lang(en) .adjust .flex {
+  font-size: 13px;
+  gap: 9px;
+}
+html:lang(en) .powerbar {
+  max-width: 280px;
+}
+html:lang(en) .powerbar .btn {
+  padding-inline: 9px;
+  font-size: 13px;
+}
+html:lang(en) .power-controls {
+  gap: 6px;
+}
+html:lang(en) .head {
+  gap: 15px;
+}
+html:lang(en) .head .hero {
+  width: 110px;
+}
+html:lang(en) .screen-title {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+html:lang(en) .tabs {
+  gap: 20px;
+}
+html:lang(en) .tabs button {
+  font-size: 13px;
+}
+html:lang(en) .preset {
+  font-size: 12px;
+  gap: 7px;
+}
+html:lang(en) .roles {
+  column-gap: 10px;
+}
+html:lang(en) .role-field {
+  gap: 7px;
+}
+@media (max-width: 865px) {
+  html:lang(en) .head .hero {
+    width: 89px;
+  }
+  html:lang(en) .head {
+    gap: 10px;
+  }
+  html:lang(en) .powerbar .btn {
+    padding: 6px;
+    gap: 5px;
+    font-size: 12px;
+  }
+  html:lang(en) .powerbar {
+    max-width: 248px;
+  }
+  html:lang(en) .tabs {
+    gap: 15px;
+  }
+  html:lang(en) .nav {
+    gap: 7px;
+    font-size: 12.5px;
+  }
+}
+html:lang(en) #query {
+  width: 180px;
+}

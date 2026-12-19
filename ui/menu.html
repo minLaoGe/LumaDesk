@@ -506,11 +506,12 @@
           /[&<>"']/g,
           (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
         );
-      const nameOf = (d) => (d.builtin ? '内建显示器' : d.name);
+      const tr = (zh, en) => (prefs.locale === 'en' ? en : zh);
+      const nameOf = (d) => (d.builtin ? tr('内建显示器', 'Built-in Display') : d.name);
       const ref = (d) => ({ id: d.id, uuid: d.uuid });
       let displays = [],
         saved = [],
-        prefs = {},
+        prefs = { locale: document.documentElement.lang === 'en' ? 'en' : 'zh-Hans' },
         locked = false,
         busy = false,
         toolsOpen = true,
@@ -524,11 +525,27 @@
         advanced = new Set(),
         values = new Map(),
         writes = new Map();
-      const labels = { brightness: '亮度', contrast: '对比度', volume: '音量', resolution: '分辨率' };
+      const labels = {
+        brightness: ['亮度', 'Brightness'],
+        contrast: ['对比度', 'Contrast'],
+        volume: ['音量', 'Volume'],
+        resolution: ['分辨率', 'Resolution'],
+      };
+      function applyPreferences(settings) {
+        const locale = settings.locale === 'en' ? 'en' : 'zh-Hans';
+        const changed = prefs.locale !== locale;
+        prefs = { ...settings, locale };
+        document.documentElement.lang = locale;
+        if (changed) {
+          clearTimeout(statusTimer);
+          $('#status').textContent = '';
+        }
+        return changed;
+      }
       async function cmd(op, payload = {}) {
         let r = await window.webkit.messageHandlers.desk.postMessage({ op, ...payload });
         if (typeof r === 'string') r = JSON.parse(r);
-        if (!r.ok) throw Error(r.error || '操作未完成');
+        if (!r.ok) throw Error(r.error || tr('操作未完成', 'The operation failed.'));
         return r.data;
       }
       function report(error) {
@@ -588,58 +605,64 @@
         const canUndo = undo && JSON.stringify(desktopSnapshot(displays)) === undo.after;
         return (
           (free.length < 2
-            ? '<div class="note">扩展显示时可拖动屏幕调整位置</div>'
-            : `<div id="diagram" aria-label="拖动调整屏幕位置">${tiles(free)}</div>`) +
-          (canUndo ? row('undo', 'refresh', '撤销移动', false, busy || locked) : '') +
-          row('arrange', 'displays', '打开屏幕排列…', true).replace('class="row"', 'class="row entry"')
+            ? `<div class="note">${tr('扩展显示时可拖动屏幕调整位置', 'Extend your desktop to drag displays into place.')}</div>`
+            : `<div id="diagram" aria-label="${tr('拖动调整屏幕位置', 'Drag to arrange displays')}">${tiles(free)}</div>`) +
+          (canUndo ? row('undo', 'refresh', tr('撤销移动', 'Undo Move'), false, busy || locked) : '') +
+          row('arrange', 'displays', tr('打开屏幕排列…', 'Open Display Arrangement…'), true).replace(
+            'class="row"',
+            'class="row entry"',
+          )
         );
       }
       function mirrorPane() {
         const main = displays.find((d) => d.main && !d.mirror);
         const available = displays.filter((d) => !d.main && !d.virtual);
-        if (!main || !available.length) return '<div class="note">请先连接或打开副屏</div>';
+        if (!main || !available.length)
+          return `<div class="note">${tr('请先连接或打开副屏', 'Connect or turn on a second display.')}</div>`;
         return available
           .map((d) => {
             const copy = !!d.mirror,
               blocked = locked || busy || displays.some((s) => s.mirror === d.id);
             const source = displays.find((s) => s.id === d.mirror) || main;
-            return `<div class="pair" data-target="${d.id}">${esc(nameOf(d))} · ${copy ? '正在复制' : '可复制'}${esc(nameOf(source))}
+            const state = copy ? tr('正在复制', 'Mirroring ') : tr('可复制', 'Can mirror ');
+            return `<div class="pair" data-target="${d.id}">${esc(nameOf(d))} · ${state}${esc(nameOf(source))}
       <div class="segment">
-        <button data-a="extend" aria-pressed="${!copy}" ${!copy || blocked ? 'disabled' : ''}>扩展</button>
-        <button data-a="duplicate" aria-pressed="${copy}" ${copy || blocked ? 'disabled' : ''}>复制（镜像）</button>
+        <button data-a="extend" aria-pressed="${!copy}" ${!copy || blocked ? 'disabled' : ''}>${tr('扩展', 'Extend')}</button>
+        <button data-a="duplicate" aria-pressed="${copy}" ${copy || blocked ? 'disabled' : ''}>${tr('复制（镜像）', 'Mirror')}</button>
       </div></div>`;
           })
           .join('');
       }
       function tools() {
+        const options = tr('更多选项', 'More Options');
         $('#tools').innerHTML =
-          `<button class="tools-title glass" data-a="tools" aria-expanded="${toolsOpen}"><span class="dots">${icon('dots')}</span>工具</button>
+          `<button class="tools-title glass" data-a="tools" aria-expanded="${toolsOpen}"><span class="dots">${icon('dots')}</span>${tr('工具', 'Tools')}</button>
     ${
       toolsOpen
         ? `<div class="rows">
-      ${row('panel', 'displays', '显示器与虚拟屏', true)}
-      ${row('virtual', 'virtual', '新建虚拟屏…', true)}
-      ${drawer('map', 'arrange', '移动显示器', pane === 'map' ? mapPane() : '')}
-      ${drawer('mirror', 'mirror', '扩展与镜像', pane === 'mirror' ? mirrorPane() : '')}
-      ${row('pip', 'pip', '画中画…', true)}
-      ${option('awake', 'awake', '保持屏幕常亮')}
-      ${row('refresh', 'refresh', '重新检测显示器')}
-      ${row('settings', 'settings', '设置…')}
-      ${row('quit', 'quit', '退出 LumaDesk')}
+      ${row('panel', 'displays', tr('显示器与虚拟屏', 'Displays & Virtual Screens'), true)}
+      ${row('virtual', 'virtual', tr('新建虚拟屏…', 'New Virtual Screen…'), true)}
+      ${drawer('map', 'arrange', tr('移动显示器', 'Move Displays'), pane === 'map' ? mapPane() : '')}
+      ${drawer('mirror', 'mirror', tr('扩展与镜像', 'Extend or Mirror'), pane === 'mirror' ? mirrorPane() : '')}
+      ${row('pip', 'pip', tr('画中画…', 'Picture in Picture…'), true)}
+      ${option('awake', 'awake', tr('保持屏幕常亮', 'Keep Displays Awake'))}
+      ${row('refresh', 'refresh', tr('重新检测显示器', 'Detect Displays'))}
+      ${row('settings', 'settings', tr('设置…', 'Settings…'))}
+      ${row('quit', 'quit', tr('退出 LumaDesk', 'Quit LumaDesk'))}
     </div>`
         : ''
     }
-    ${arrow('tools-toggle', toolsOpen, toolsOpen ? '收起工具' : '展开工具')}
+    ${arrow('tools-toggle', toolsOpen, toolsOpen ? tr('收起工具', 'Collapse Tools') : tr('展开工具', 'Expand Tools'))}
     ${
       more
         ? `<div id="options">
-      ${option('hotkeys', 'keyboard', '全局快捷键')}
-      ${option('sync', 'brightness', '多屏亮度同步')}
-      ${row('reconnect-all', 'screen', '连接所有显示器', false, !saved.length || busy || locked)}
+      ${option('hotkeys', 'keyboard', tr('全局快捷键', 'Global Shortcuts'))}
+      ${option('sync', 'brightness', tr('多屏亮度同步', 'Sync Brightness'))}
+      ${row('reconnect-all', 'screen', tr('连接所有显示器', 'Reconnect All Displays'), false, !saved.length || busy || locked)}
     </div>`
         : ''
     }
-    <footer><button class="ellipsis glass" data-a="more" aria-label="更多选项" aria-expanded="${more}" title="更多选项">${icon('dots')}</button></footer>`;
+    <footer><button class="ellipsis glass" data-a="more" aria-label="${options}" aria-expanded="${more}" title="${options}">${icon('dots')}</button></footer>`;
       }
       // Keep one mode per logical size. Prefer the current pixel density and refresh
       // rate, and always use the exact active mode at the slider's resting position.
@@ -656,7 +679,8 @@
         return [...sizes.values()].sort((a, b) => a.w - b.w || a.h - b.h);
       }
       function resolution(m) {
-        return `${m.w} × ${m.h}${m.hidpi ? ' · HiDPI' : m.hz ? ' · ' + Math.round(m.hz) + ' Hz' : ''}`;
+        const size = `${m.w}${tr(' × ', '×')}${m.h}`;
+        return size + (m.hidpi ? ' · HiDPI' : m.hz ? ' · ' + Math.round(m.hz) + ' Hz' : '');
       }
       function control(d, key) {
         const mode = key === 'resolution',
@@ -664,13 +688,23 @@
         const n = mode ? d.choices.indexOf(d.current) : hw?.[key];
         const max = mode ? d.choices.length - 1 : 100;
         const disabled = locked || busy || n == null || max === 0;
-        const value = mode ? resolution(d.current) : n != null ? n + '%' : hw ? '不可用' : '读取中…';
+        const label = tr(...labels[key]);
+        const value = mode
+          ? resolution(d.current)
+          : n != null
+            ? n + '%'
+            : hw
+              ? tr('不可用', 'Unavailable')
+              : tr('读取中…', 'Reading…');
         const title = mode
-          ? '松开后试用新分辨率，15 秒内未确认会还原'
-          : hw?.errors?.[key] || labels[key];
+          ? tr(
+              '松开后试用新分辨率，15 秒内未确认会还原',
+              'Release to try this resolution. Confirm within 15 seconds to keep it.',
+            )
+          : hw?.errors?.[key] || label;
         return `<label class="control" style="display:block" title="${esc(title)}">
-    <span class="spec">${labels[key]}<output>${value}</output></span>
-    <span class="slide">${icon(key)}<input type="range" aria-label="${esc(nameOf(d))} · ${labels[key]}" aria-valuetext="${value}" data-key="${key}" min="0" max="${max}" value="${n ?? 0}" style="--p:${((n ?? 0) * 100) / (max || 1)}%" ${disabled ? 'disabled' : ''}></span>
+    <span class="spec">${label}<output>${value}</output></span>
+    <span class="slide">${icon(key)}<input type="range" aria-label="${esc(nameOf(d))} · ${label}" aria-valuetext="${value}" data-key="${key}" min="0" max="${max}" value="${n ?? 0}" style="--p:${((n ?? 0) * 100) / (max || 1)}%" ${disabled ? 'disabled' : ''}></span>
   </label>`;
       }
       function details(d) {
@@ -683,22 +717,31 @@
           if (hw?.volume != null) controls += control(d, 'volume');
           if (hw?.contrast != null) controls += control(d, 'contrast');
           controls += `<div class="extra">
-      ${!d.main && !d.mirror && !d.virtual ? row('main', 'main', '设为主屏幕', false, locked || busy) : ''}
-      ${row('modes', 'resolution', '分辨率与刷新率', true)}
-      ${row('details', 'displays', '显示器设置…', true)}
+      ${!d.main && !d.mirror && !d.virtual ? row('main', 'main', tr('设为主屏幕', 'Set as Main Display'), false, locked || busy) : ''}
+      ${row('modes', 'resolution', tr('分辨率与刷新率', 'Resolution & Refresh Rate'), true)}
+      ${row('details', 'displays', tr('显示器设置…', 'Display Settings…'), true)}
     </div>`;
         }
-        return `<div class="controls">${controls}</div>${arrow('more-controls', open, open ? '收起显示器选项' : '更多显示器选项')}`;
+        const options = open
+          ? tr('收起显示器选项', 'Hide Display Options')
+          : tr('更多显示器选项', 'More Display Options');
+        return `<div class="controls">${controls}</div>${arrow('more-controls', open, options)}`;
       }
       function powerReason(d) {
-        if (locked) return '请先确认正在试用的分辨率';
-        if (busy) return '正在更新显示器';
+        if (locked) return tr('请先确认正在试用的分辨率', 'Confirm the new resolution first.');
+        if (busy) return tr('正在更新显示器', 'Updating displays…');
         if (d.offline) return '';
-        if (d.main) return '主屏不能关闭，请先将另一台显示器设为主屏';
-        if (d.virtual) return '请在显示器的详细信息中移除虚拟屏';
-        if (d.mirror || displays.some((s) => s.mirror === d.id)) return '请先解除镜像';
+        if (d.main)
+          return tr(
+            '主屏不能关闭，请先将另一台显示器设为主屏',
+            'Set another display as the main display before turning this one off.',
+          );
+        if (d.virtual)
+          return tr('请在显示器的详细信息中移除虚拟屏', 'Remove this virtual screen in Display Settings.');
+        if (d.mirror || displays.some((s) => s.mirror === d.id))
+          return tr('请先解除镜像', 'Turn off mirroring first.');
         if (!displays.some((s) => s.main && !s.virtual && !s.mirror))
-          return '需要一台独立工作的实体主屏';
+          return tr('需要一台独立工作的实体主屏', 'Choose a physical main display with mirroring off.');
         return d.offReason || '';
       }
       function head(d) {
@@ -706,10 +749,11 @@
           open = !!expanded.get(d.uuid),
           reason = powerReason(d);
         const name = esc(nameOf(d)),
-          action = (on ? '关闭' : '打开') + '「' + name + '」';
+          primary = tr('主屏幕', 'Main Display'),
+          action = on ? tr(`关闭「${name}」`, `Turn off ${name}`) : tr(`打开「${name}」`, `Turn on ${name}`);
         return `<div class="head">
     <button class="label${on ? '' : ' off'}" data-a="${on ? 'expand' : 'restore'}" title="${on ? name : action}" ${on ? 'aria-expanded="' + open + '"' : reason ? 'disabled' : ''}>
-      ${icon(d.builtin ? 'laptop' : d.virtual ? 'virtual' : 'screen')}<span>${name}</span>${d.main ? '<strong title="主屏幕" aria-label="主屏幕">M</strong>' : ''}${d.mirror ? icon('mirror') : ''}
+      ${icon(d.builtin ? 'laptop' : d.virtual ? 'virtual' : 'screen')}<span>${name}</span>${d.main ? `<strong title="${primary}" aria-label="${primary}">M</strong>` : ''}${d.mirror ? icon('mirror') : ''}
     </button>
     <button class="toggle" role="switch" aria-checked="${on}" aria-label="${action}" title="${esc(reason) || action}" data-a="${on ? 'power' : 'reconnect'}" ${reason ? 'disabled' : ''}><i class="switch"></i></button>
   </div>`;
@@ -723,7 +767,7 @@
           html += `<div class="tail"><div class="glass">${group
             .map((d) => `<div ${d.offline ? 'data-saved' : 'data-screen'}="${d.id}">${head(d)}</div>`)
             .join('')}</div>
-      ${online ? arrow('expand-all', false, '展开显示器') : ''}</div>`;
+      ${online ? arrow('expand-all', false, tr('展开显示器', 'Expand Displays')) : ''}</div>`;
           group = [];
         }
         for (const d of [...displays, ...saved]) {
@@ -733,7 +777,7 @@
           } else group.push(d);
         }
         flush();
-        $('#screens').innerHTML = html || '<div class="empty">未检测到显示器</div>';
+        $('#screens').innerHTML = html || `<div class="empty">${tr('未检测到显示器', 'No displays detected')}</div>`;
         tools();
         fit();
       }
@@ -764,6 +808,9 @@
                   .map((k) => control(d, k))
                   .join(''),
               );
+            // A fast read can restore the previous height in the same frame.
+            // ResizeObserver then sees no change after render() sent the smaller size.
+            fit();
           }
         }
       }
@@ -776,7 +823,7 @@
         saved = (list.suspended || [])
           .filter((d) => !displays.some((s) => s.uuid === d.uuid))
           .map((d) => ({ ...d, offline: true }));
-        prefs = { ...settings, sync: list.sync };
+        applyPreferences({ ...settings, sync: list.sync });
         values.clear();
         for (const d of displays) {
           d.choices = modes(d);
@@ -790,7 +837,13 @@
         }
         render();
         if (list.warning) report(list.warning);
-        else if (locked) report('请在主窗口确认或还原正在试用的显示模式');
+        else if (locked)
+          report(
+            tr(
+              '请在主窗口确认或还原正在试用的显示模式',
+              'Confirm or revert the new display mode in the main window.',
+            ),
+          );
         await Promise.all(displays.filter((d) => expanded.get(d.uuid)).map((d) => inspect(d, token)));
       }
       async function reloadMenu() {
@@ -822,7 +875,8 @@
         if (open && !values.has(d.uuid)) inspect(d, generation).catch(report);
       }
       async function change(op, targets, params = {}) {
-        if (busy || locked || writes.size) return report('正在更新显示器，请稍后再试');
+        if (busy || locked || writes.size)
+          return report(tr('正在更新显示器，请稍后再试', 'Updating displays. Try again in a moment.'));
         const errors = [];
         busy = true;
         ++generation;
@@ -863,9 +917,14 @@
                     ? !online && offline
                     : online && !offline;
             if (!ok && !errors.length)
-              errors.push('系统未确认「' + nameOf(d) + '」的状态变化，请重新检测');
+              errors.push(
+                tr(
+                  `系统未确认「${nameOf(d)}」的状态变化，请重新检测`,
+                  `macOS hasn’t confirmed the change to “${nameOf(d)}”. Choose Detect Displays to check again.`,
+                ),
+              );
           }
-          if (errors.length) report(errors.join('，'));
+          if (errors.length) report(errors.join(tr('，', ' · ')));
         } finally {
           busy = false;
           render();
@@ -906,7 +965,7 @@
             button.disabled = true;
             const data = await cmd(a, { value: !prefs[a] });
             if (a === 'sync') prefs.sync = data;
-            else Object.assign(prefs, data);
+            else if (applyPreferences({ ...prefs, ...data })) return render();
             tools();
             return;
           }
@@ -993,7 +1052,7 @@
               if (value === hw[key]) continue;
               const r = await cmd('hardware', { ...ref(d), key, value });
               hw[key] = r.value;
-              if (r.errors?.length) report(r.errors.join('，'));
+              if (r.errors?.length) report(r.errors.join(tr('，', ' · ')));
               if (key === 'brightness' && prefs.sync) {
                 // Avoid replacing a range element under the pointer while dragging.
                 if (r.errors?.length) refreshPending = true;

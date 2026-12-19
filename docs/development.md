@@ -16,7 +16,18 @@ bin="$HOME/Applications/LumaDesk.app/Contents/MacOS/lumadesk"
 "$bin" --help
 ```
 
-退出已有实例后，使用 `"$bin" --menu` 启动并展开菜单栏面板，使用 `"$bin" --arrange` 直接打开屏幕排列页。追加 `--awake` 可在启动时申请保持屏幕常亮。
+退出已有实例后，使用 `"$bin" --menu` 启动并展开菜单栏面板，使用 `"$bin" --arrange` 打开屏幕排列页，或使用 `"$bin" --settings` 打开设置。追加 `--awake` 可在启动时申请保持屏幕常亮。
+
+从 v0.7.0 起，命令行会读取应用的[界面语言](guide.md#界面语言)。设置顶部的 **Language / 语言** 提供跟随系统（`system`，默认）、简体中文（`zh-Hans`）和英文（`en`）。更改选择后，下次运行命令时会使用新语言。
+
+要临时指定英文或简体中文，把 `LUMADESK_LANGUAGE=en` 或 `LUMADESK_LANGUAGE=zh-Hans` 写在命令前。这样只影响本次命令行输出或预览，不改动已保存的偏好，也不影响正常启动的图形界面。
+
+```sh
+LUMADESK_LANGUAGE=en "$bin" --help
+LUMADESK_LANGUAGE=zh-Hans "$bin" --help
+LUMADESK_LANGUAGE=en "$bin" --settings --preview /tmp/ld-settings-en.png
+LUMADESK_LANGUAGE=zh-Hans "$bin" --settings --preview /tmp/ld-settings-zh.png
+```
 
 需要写入时，`set ID brightness 50` 调至 50%，`mode ID MODE` 在交互式终端试用指定模式。切换输入源必须在命令末尾加 `--confirm`。命令行与图形界面是独立进程，避免同时向同一台显示器发送 DDC 请求。`edid ID FILE` 只创建新文件。
 
@@ -40,7 +51,7 @@ Cargo 的构建目录为 `target/Build.noindex/`，打包脚本生成 `dist/Buil
 
 ## 界面回归测试
 
-运行 `node scripts/layout-test.cjs` 测试边缘吸附和多屏连通性。界面回归另用 Node 20 或更新版本、Playwright 与本机 Chrome。使 `require('playwright')` 可用后分别运行 `node scripts/ui-test.cjs` 和 `node scripts/menu-test.cjs`。隔离环境使用模拟的双屏数据，所有操作都留在测试环境。
+运行 `node scripts/layout-test.cjs` 测试边缘吸附和多屏连通性。界面回归另用 Node 20 或更新版本、Playwright 与本机 Chrome。使 `require('playwright')` 可用后分别运行 `node scripts/ui-test.cjs` 和 `node scripts/menu-test.cjs`。菜单栏测试包含中英文切换、辅助功能标签和明暗布局检查。隔离环境使用模拟的双屏数据，所有操作都留在测试环境。
 
 用 `"$bin" --preview /tmp/ld-panel.png` 可在不改变设置的情况下将应用自己的控制面板渲染到新文件。加上前置参数 `--arrange` 可直接打开或预览排列页。用 `"$bin" --menu --preview /tmp/ld-menu.png` 可单独预览菜单。该预览根据本机显示器生成，使用示意背景和独立进程的默认常亮状态。
 

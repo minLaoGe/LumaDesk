@@ -48,7 +48,8 @@ cat > "$contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+    <key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string></array>
     <key>CFBundleDisplayName</key><string>LumaDesk</string>
     <key>CFBundleExecutable</key><string>lumadesk</string>
     <key>CFBundleIconFile</key><string>LumaDesk.icns</string>
@@ -56,8 +57,8 @@ cat > "$contents/Info.plist" <<PLIST
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>LumaDesk</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.6.0</string>
-    <key>CFBundleVersion</key><string>6</string>
+    <key>CFBundleShortVersionString</key><string>0.7.0</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
     <key>LSMultipleInstancesProhibited</key><true/>
     <key>NSHighResolutionCapable</key><true/>
@@ -68,7 +69,14 @@ cat > "$contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-plutil -lint "$contents/Info.plist"
+mkdir -p "$contents/Resources/en.lproj" "$contents/Resources/zh-Hans.lproj"
+cat > "$contents/Resources/en.lproj/InfoPlist.strings" <<'EN'
+"NSScreenCaptureUsageDescription" = "LumaDesk previews the display or window you choose locally when you start Picture in Picture.";
+EN
+cat > "$contents/Resources/zh-Hans.lproj/InfoPlist.strings" <<'ZH'
+"NSScreenCaptureUsageDescription" = "仅在你主动开启画中画后，在本机预览你选择的显示器或窗口。";
+ZH
+plutil -lint "$contents/Info.plist" "$contents"/Resources/*.lproj/InfoPlist.strings
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 

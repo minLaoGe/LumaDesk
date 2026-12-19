@@ -7,7 +7,7 @@
 <p align="center"><a href="../README.md">简体中文</a>　·　<strong>English</strong></p>
 
 <p align="center">Adjust brightness, arrange displays, and switch between extended and mirrored desktops from the Mac menu bar.</p>
-<p align="center"><strong>Apple Silicon · macOS 14 or later · Simplified Chinese interface</strong></p>
+<p align="center"><strong>Apple Silicon · macOS 14 or later · English / 简体中文</strong></p>
 <p align="center">
   <a href="https://github.com/minLaoGe/LumaDesk/releases/latest/download/LumaDesk-macOS-arm64.zip"><strong>Download for Mac</strong></a> ·
   <a href="https://github.com/minLaoGe/LumaDesk/releases/latest">Release notes</a> ·
@@ -16,8 +16,8 @@
 </p>
 
 <p align="center">
-  <img src="menu.png" width="27%" alt="Menu bar controls for individual displays, with brightness and resolution sliders">
-  <img src="arrange.png" width="70%" alt="Display arrangement with the built-in screen to the left of the main external display">
+  <img src="menu-en.png" width="27%" alt="Menu bar controls for individual displays, with brightness and resolution sliders">
+  <img src="arrange-en.png" width="70%" alt="Display arrangement with the built-in screen to the left of the main external display">
 </p>
 
 ## Install
@@ -25,6 +25,8 @@
 1. Download **LumaDesk-macOS-arm64.zip** from [GitHub Releases](https://github.com/minLaoGe/LumaDesk/releases/latest). The app runs on Apple silicon Macs without Rust or Node.js installed.
 2. Unzip the archive and drag `LumaDesk.app` into Applications. If you are upgrading, quit the previous version before replacing it.
 3. Open LumaDesk and click the display icon in the menu bar. Closing the main window leaves the menu bar controls available. Press ⌘Q to quit the app.
+
+**Change the language.** Starting with v0.7.0, LumaDesk supports English and Simplified Chinese and follows your system language by default. Press **⌘,** to open Settings. Under **Language / 语言**, choose **Follow System**, **简体中文**, or **English**. The change takes effect immediately and persists across launches. System dialogs and hardware names retain their original language. [See the language settings](guide.en.md#interface-language)
 
 > **First launch** · This build has an ad hoc signature and has not been notarized by Apple. If macOS cannot verify the developer, check the download source and review [Apple’s security guidance](https://support.apple.com/guide/mac-help/mh40616/mac). You can also [build the app from source](development.en.md#build-and-verify).
 
@@ -44,17 +46,15 @@ The result `LumaDesk-macOS-arm64.zip: OK` confirms that the file matches the pub
 
 ## Everyday controls
 
-The app displays Chinese labels. This guide pairs each action with the label to look for.
-
 | Task | What to do |
 | --- | --- |
 | Adjust one display | Click its name to reveal the brightness and resolution sliders. Click the arrow below them for volume and contrast on supported monitors. |
-| Set the main display | Click **互换** (Swap) in the main window, or expand a secondary display’s controls and choose **设为主屏幕** (Make main). An `M` badge marks the main display. |
+| Set the main display | Click **Swap** in the main window, or expand a secondary display’s controls in the menu bar and choose **Set as Main Display**. An `M` badge marks the main display. |
 | Temporarily disable a display | Click the switch beside a secondary display. Click it again to restore output. To disable the main display, first choose another as the main display. |
-| Match the physical layout | Open **工具 → 移动显示器** (Tools → Move displays). Drag the tiles into position. Edges snap together on release. Press Esc during a drag to cancel it. After dropping a tile, click **撤销移动** (Undo move) to restore the previous layout. |
-| Present the same picture on two screens | Under **工具 → 扩展与镜像** (Tools → Extend and mirror), choose **复制（镜像）** (Mirror). Choose **扩展** (Extend) to return to separate desktop areas. |
-| Try HiDPI or a different refresh rate | Choose a macOS mode under **分辨率与刷新率** (Resolution and refresh rate). The change takes effect immediately. Confirm within 15 seconds or LumaDesk will try to restore the previous mode. |
-| Keep the displays awake | Turn on **保持屏幕常亮** (Keep displays awake). Turn it off or quit to release the request. System sleep preferences stay unchanged. |
+| Match the physical layout | Open **Tools → Move Displays**. Drag the tiles into position. Edges snap together on release. Press Esc during a drag to cancel it. After dropping a tile, click **Undo Move** to restore the previous layout. |
+| Present the same picture on two screens | Under **Tools → Extend or Mirror**, choose **Mirror**. Choose **Extend** to return to separate desktop areas. |
+| Try HiDPI or a different refresh rate | In the main window, choose a macOS mode under **Resolution & Refresh** and click **Try**. The change takes effect immediately. Confirm within 15 seconds or LumaDesk will try to restore the previous mode. |
+| Keep the displays awake | Turn on **Keep Displays Awake** under **Tools**. Turn it off or quit to release the request. System sleep preferences stay unchanged. |
 
 Right-click the menu bar icon for shortcuts or Option-click for settings. With global shortcuts enabled, press ⌃⌥↑ or ⌃⌥↓ for brightness and ⌃⌥← or ⌃⌥→ for volume on supported external displays. Each press changes the value by five percentage points on the last display selected in the main window.
 
@@ -62,15 +62,15 @@ Right-click the menu bar icon for shortcuts or Option-click for settings. With g
 <summary>See the dark menu, display layout, and HiDPI controls</summary>
 
 <p align="center">
-  <img src="mock-menu-dark.png" width="31%" alt="Volume and contrast sliders in dark mode">
-  <img src="mock-menu-map.png" width="31%" alt="Drag displays inside the menu bar panel">
+  <img src="mock-menu-en-dark.png" width="31%" alt="Volume and contrast sliders in dark mode">
+  <img src="mock-menu-en-map.png" width="31%" alt="Drag displays inside the menu bar panel">
 </p>
 
-![Brightness, contrast, and color presets](panel.png)
+![Brightness, contrast, and color presets](panel-en.png)
 
-![HiDPI modes, refresh rates, and favorites](mock-modes.png)
+![HiDPI modes, refresh rates, and favorites](mock-modes-en.png)
 
-[Color temperature and RGB](mock-light.png) · [Full layout editor](mock-arrange.png) · [Restore a secondary display](mock-restore.png)
+[Color temperature and RGB](mock-light-en.png) · [Full layout editor](mock-arrange-en.png) · [Restore a secondary display](mock-restore-en.png)
 
 Some screenshots use simulated displays. Available controls depend on your hardware.
 
@@ -79,7 +79,7 @@ Some screenshots use simulated displays. Available controls depend on your hardw
 ## Compatibility and recovery
 
 - **External brightness or volume is unavailable.** Check whether DDC/CI is enabled on the monitor. Cables, docks, and adapters can block these commands. Try a direct connection or use software dimming. Before switching inputs, make sure you can switch back with the monitor’s physical buttons. [Hardware controls](ddc.en.md)
-- **A secondary display has not returned.** The switch controls macOS video output. The monitor determines its own standby behavior. Click **重新检测显示器** (Detect displays), then use the same switch or **恢复副屏** (Restore secondary display) in the sidebar. LumaDesk also tries to restore disabled displays on normal quit. Switch mirrored displays back to extended mode first. [Recovery steps and limitations](display.en.md#secondary-display-switch)
+- **A secondary display has not returned.** The switch controls macOS video output. The monitor determines its own standby behavior. Click **Detect Displays** in the menu bar panel, then use the same switch or click **Reconnect** in the sidebar. LumaDesk also tries to restore disabled displays on normal quit. Switch mirrored displays back to extended mode first. [Recovery steps and limitations](display.en.md#secondary-display-switch)
 - **Hardware and OS support.** Built-in backlight control, DDC, virtual displays, and the secondary display switch use some private macOS interfaces. OS updates can affect compatibility. Physical displays use only modes macOS reports. There is no Intel build.
 - **What has been tested.** Hardware reads, menu bar controls, and keeping displays awake have been checked on Apple silicon. Tests for main display changes, layout, mirroring, and disabling a secondary display stage and cancel system changes. Automated tests simulate disconnecting and restoring a display. Actual sleep, wake, and hardware writes still need verification on each setup.
 

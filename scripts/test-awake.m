@@ -1,4 +1,5 @@
 #import "../native/shell.m"
+void ld_set_english(int english) {}
 char *ld_request(const char *input) { abort(); }
 void ld_free(char *s) { abort(); }
 void ld_pip(void) { abort(); }

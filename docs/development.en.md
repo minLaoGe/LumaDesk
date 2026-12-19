@@ -16,7 +16,18 @@ bin="$HOME/Applications/LumaDesk.app/Contents/MacOS/lumadesk"
 "$bin" --help
 ```
 
-Quit any running instance before launching the app from Terminal. Use `"$bin" --menu` to start with the menu bar panel open or `"$bin" --arrange` to open the layout editor. Append `--awake` to request that displays stay awake.
+Quit any running instance before launching the app from Terminal. Use `"$bin" --menu` to open the menu bar panel, `"$bin" --arrange` to open the layout editor, or `"$bin" --settings` to open Settings. Append `--awake` to request that displays stay awake.
+
+Starting with v0.7.0, the CLI reads the app’s [interface language](guide.en.md#interface-language). The **Language / 语言** menu in Settings offers **Follow System** (`system`, the default), **简体中文** (`zh-Hans`), and **English** (`en`). Changes apply to the next command.
+
+To override the language for a single command or preview, prefix it with `LUMADESK_LANGUAGE=en` or `LUMADESK_LANGUAGE=zh-Hans`. Your saved preference and normal app launches are unaffected.
+
+```sh
+LUMADESK_LANGUAGE=en "$bin" --help
+LUMADESK_LANGUAGE=zh-Hans "$bin" --help
+LUMADESK_LANGUAGE=en "$bin" --settings --preview /tmp/ld-settings-en.png
+LUMADESK_LANGUAGE=zh-Hans "$bin" --settings --preview /tmp/ld-settings-zh.png
+```
 
 | Command after `"$bin"` | Effect |
 | --- | --- |
@@ -57,7 +68,7 @@ The app is signed ad hoc and has not been notarized by Apple. The script verifie
 
 ## Interface tests
 
-Run `node scripts/layout-test.cjs` to check edge snapping and pointer paths between displays. The interface tests use Node.js 20 or newer, Playwright, and an installed copy of Google Chrome. Once `require('playwright')` works, run `node scripts/ui-test.cjs` and `node scripts/menu-test.cjs`. The browser tests use simulated displays in an isolated environment.
+Run `node scripts/layout-test.cjs` to check edge snapping and pointer paths between displays. The interface tests use Node.js 20 or newer, Playwright, and an installed copy of Google Chrome. Once `require('playwright')` works, run `node scripts/ui-test.cjs` and `node scripts/menu-test.cjs`. The menu tests check language switching, accessibility labels, and layouts in light and dark mode. The browser tests use simulated displays in an isolated environment.
 
 Use `"$bin" --preview /tmp/ld-panel.png` to render the main window into a new file without changing settings. Insert `--arrange` before `--preview` to render the layout editor. Use `"$bin" --menu --preview /tmp/ld-menu.png` for the menu alone. The preview reads connected display data, uses a sample background, and shows a separate process’s default keep-awake setting.
 

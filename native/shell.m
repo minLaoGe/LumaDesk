@@ -6,6 +6,61 @@
 extern char *ld_request(const char *);
 extern void ld_free(char *);
 extern void ld_pip(void);
+extern void ld_set_english(int english);
+
+// The bundled app and the unbundled CLI share only this app-specific preference.
+static NSUserDefaults *languageDefaults;
+static NSString *languageChoice = @"system";
+static BOOL inEnglish;
+
+static BOOL validLanguage(NSString *choice) {
+    return [choice isEqual:@"system"] || [choice isEqual:@"en"] || [choice isEqual:@"zh-Hans"];
+}
+
+static BOOL englishFor(NSString *choice) {
+    if (![choice isEqual:@"system"])
+        return [choice isEqual:@"en"];
+    for (NSString *identifier in NSLocale.preferredLanguages) {
+        NSString *code = [NSLocale componentsFromLocaleIdentifier:identifier][NSLocaleLanguageCode];
+        if ([code isEqual:@"zh"])
+            return NO;
+        if ([code isEqual:@"en"])
+            return YES;
+    }
+    return YES;
+}
+
+int ld_init_language(int allowOverride) {
+    @autoreleasepool {
+        if (!languageDefaults) {
+            NSString *domain = @"local.lumadesk.mac";
+            languageDefaults = [NSBundle.mainBundle.bundleIdentifier isEqualToString:domain]
+                                   ? NSUserDefaults.standardUserDefaults
+                                   : [[NSUserDefaults alloc] initWithSuiteName:domain];
+        }
+        NSString *choice = [languageDefaults stringForKey:@"InterfaceLanguage"];
+        NSString *override = allowOverride ? NSProcessInfo.processInfo.environment[@"LUMADESK_LANGUAGE"] : nil;
+        if (validLanguage(override))
+            choice = override;
+        languageChoice = validLanguage(choice) ? [choice copy] : @"system";
+        inEnglish = englishFor(languageChoice);
+        return inEnglish;
+    }
+}
+
+NSString *LDText(NSString *zh, NSString *en) {
+    return inEnglish ? en : zh;
+}
+
+// Localize the loading view before the async settings request resolves.
+static NSString *loadingPage(NSString *html) {
+    if (!inEnglish)
+        return html;
+    NSString *page = [html stringByReplacingOccurrencesOfString:@"<html lang=\"zh-CN\">"
+                                                    withString:@"<html lang=\"en\">"];
+    return [page stringByReplacingOccurrencesOfString:@">正在检测显示器…<"
+                                          withString:@">Detecting displays…<"];
+}
 
 static NSString *callEngine(NSString *payload) {
     char *answer = ld_request(payload.UTF8String);
@@ -96,8 +151,9 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
 }
 - (BOOL)stayAwake:(BOOL)on {
     if (on && !_sleepAssertion) {
+        NSString *reason = LDText(@"LumaDesk · 保持屏幕常亮", @"LumaDesk · Keep displays awake");
         IOReturn rc = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,
-                                                  kIOPMAssertionLevelOn, CFSTR("LumaDesk · 保持屏幕常亮"),
+                                                  kIOPMAssertionLevelOn, (__bridge CFStringRef)reason,
                                                   &_sleepAssertion);
         if (rc != kIOReturnSuccess)
             return NO;
@@ -142,11 +198,11 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
     box.wantsLayer = YES;
     box.layer.cornerRadius = 16;
     box.layer.masksToBounds = YES;
-    NSString *label = [key isEqual:@"volume"] ? @"音量" : @"亮度";
+    NSString *label = [key isEqual:@"volume"] ? LDText(@"音量", @"Volume") : LDText(@"亮度", @"Brightness");
     NSString *title =
         ok ? [NSString stringWithFormat:@"%@   ·   %@  %@%%", values[@"name"], label, values[@"value"]]
            : result[@"error"];
-    NSTextField *text = [NSTextField labelWithString:title ?: @"无法调整"];
+    NSTextField *text = [NSTextField labelWithString:title ?: LDText(@"无法调整", @"Could not adjust display")];
     text.font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
     text.alignment = NSTextAlignmentCenter;
     text.frame = ok ? NSMakeRect(12, 35, 296, 21) : NSMakeRect(12, 10, 296, 51);
@@ -282,7 +338,7 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
         [self.menuWeb setValue:@NO forKey:@"drawsBackground"];
         content.view = self.menuWeb;
         self.popover.contentViewController = content;
-        [self.menuWeb loadHTMLString:self.menuPage baseURL:nil];
+        [self.menuWeb loadHTMLString:loadingPage(self.menuPage) baseURL:nil];
     } else {
         [self.menuWeb evaluateJavaScript:@"window.reloadMenu?.()" completionHandler:nil];
     }
@@ -298,68 +354,76 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
         [self.web evaluateJavaScript:@"window.rescan?.()" completionHandler:nil];
     }
 }
+- (void)openSettings:(id)sender {
+    [self navigate:@{@"page" : @"settings"}];
+}
 - (void)menus {
     NSMenu *main = [NSMenu new];
     NSMenu *app = [NSMenu new];
     [[main addItemWithTitle:@"LumaDesk" action:NULL keyEquivalent:@""] setSubmenu:app];
-    [app addItemWithTitle:@"显示控制面板" action:@selector(show:) keyEquivalent:@"1"].target = self;
-    [app addItemWithTitle:@"重新检测显示器" action:@selector(refresh:) keyEquivalent:@"r"].target = self;
+    [app addItemWithTitle:LDText(@"设置…", @"Settings…") action:@selector(openSettings:) keyEquivalent:@","].target = self;
+    [app addItemWithTitle:LDText(@"显示控制面板", @"Show Control Panel") action:@selector(show:) keyEquivalent:@"1"].target = self;
+    [app addItemWithTitle:LDText(@"重新检测显示器", @"Detect Displays") action:@selector(refresh:) keyEquivalent:@"r"].target = self;
     [app addItem:NSMenuItem.separatorItem];
-    [app addItemWithTitle:@"隐藏 LumaDesk" action:@selector(hide:) keyEquivalent:@"h"];
-    [app addItemWithTitle:@"退出 LumaDesk" action:@selector(terminate:) keyEquivalent:@"q"];
-    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"编辑"];
-    [[main addItemWithTitle:@"编辑" action:NULL keyEquivalent:@""] setSubmenu:edit];
-    [edit addItemWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"];
-    [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
-    [edit addItemWithTitle:@"复制" action:@selector(copy:) keyEquivalent:@"c"];
-    [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
-    [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
-    NSMenu *window = [[NSMenu alloc] initWithTitle:@"窗口"];
-    [[main addItemWithTitle:@"窗口" action:NULL keyEquivalent:@""] setSubmenu:window];
-    [window addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
-    [window addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
+    [app addItemWithTitle:LDText(@"隐藏 LumaDesk", @"Hide LumaDesk") action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItemWithTitle:LDText(@"退出 LumaDesk", @"Quit LumaDesk") action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:LDText(@"编辑", @"Edit")];
+    [[main addItemWithTitle:LDText(@"编辑", @"Edit") action:NULL keyEquivalent:@""] setSubmenu:edit];
+    [edit addItemWithTitle:LDText(@"撤销", @"Undo") action:@selector(undo:) keyEquivalent:@"z"];
+    [edit addItemWithTitle:LDText(@"剪切", @"Cut") action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:LDText(@"复制", @"Copy") action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:LDText(@"粘贴", @"Paste") action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:LDText(@"全选", @"Select All") action:@selector(selectAll:) keyEquivalent:@"a"];
+    NSMenu *window = [[NSMenu alloc] initWithTitle:LDText(@"窗口", @"Window")];
+    [[main addItemWithTitle:LDText(@"窗口", @"Window") action:NULL keyEquivalent:@""] setSubmenu:window];
+    [window addItemWithTitle:LDText(@"最小化", @"Minimize") action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [window addItemWithTitle:LDText(@"关闭窗口", @"Close Window") action:@selector(performClose:) keyEquivalent:@"w"];
     NSApp.mainMenu = main;
-    self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    if (!self.item) {
+        self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+        self.item.button.target = self;
+        self.item.button.action = @selector(toggleMenu:);
+        [self.item.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+        EventTypeSpec event = {kEventClassKeyboard, kEventHotKeyPressed};
+        InstallApplicationEventHandler(hotEvent, 1, &event, (__bridge void *)self, NULL);
+    }
     self.item.button.image = [NSImage imageWithSystemSymbolName:@"display"
                                        accessibilityDescription:@"LumaDesk"];
-    self.item.button.toolTip = @"LumaDesk · 右键打开快捷菜单，⌥ 点击打开设置";
+    self.item.button.toolTip = LDText(@"LumaDesk · 右键打开快捷菜单，⌥ 点击打开设置", @"LumaDesk · Right-click for shortcuts, Option-click for settings");
     NSMenu *quick = [NSMenu new];
     // Keep AppKit's responder-chain validation from re-enabling the secondary
     // display command when there is no safe target.
     quick.autoenablesItems = NO;
-    [quick addItemWithTitle:@"打开 LumaDesk" action:@selector(show:) keyEquivalent:@""].target = self;
+    [quick addItemWithTitle:LDText(@"打开 LumaDesk", @"Open LumaDesk") action:@selector(show:) keyEquivalent:@""].target = self;
     [quick addItem:NSMenuItem.separatorItem];
-    self.selected = [quick addItemWithTitle:@"当前所选显示器" action:NULL keyEquivalent:@""];
+    self.selected = [quick addItemWithTitle:LDText(@"当前所选显示器", @"Selected Display") action:NULL keyEquivalent:@""];
     self.selected.enabled = NO;
-    NSArray *labels = @[ @"提高亮度  5%", @"降低亮度  5%", @"提高音量  5%", @"降低音量  5%" ];
+    NSArray *labels = @[ LDText(@"提高亮度  5%", @"Increase Brightness  5%"), LDText(@"降低亮度  5%", @"Decrease Brightness  5%"), LDText(@"提高音量  5%", @"Increase Volume  5%"), LDText(@"降低音量  5%", @"Decrease Volume  5%") ];
     for (NSInteger i = 0; i < 4; i++) {
         NSMenuItem *it = [quick addItemWithTitle:labels[i] action:@selector(change:) keyEquivalent:@""];
         it.tag = i;
         it.target = self;
     }
     [quick addItem:NSMenuItem.separatorItem];
-    self.hotOption = [quick addItemWithTitle:@"全局快捷键  ⌃⌥ + 方向键"
+    self.hotOption = [quick addItemWithTitle:LDText(@"全局快捷键  ⌃⌥ + 方向键", @"Global Shortcuts  ⌃⌥ + Arrow Keys")
                                       action:@selector(hotToggle:)
                                keyEquivalent:@""];
-    self.sleepOption = [quick addItemWithTitle:@"保持屏幕常亮"
+    self.sleepOption = [quick addItemWithTitle:LDText(@"保持屏幕常亮", @"Keep Displays Awake")
                                         action:@selector(sleepToggle:)
                                  keyEquivalent:@""];
     self.hotOption.target = self;
     self.sleepOption.target = self;
-    self.secondaryOption = [quick addItemWithTitle:@"副屏"
+    self.secondaryOption = [quick addItemWithTitle:LDText(@"副屏", @"Secondary Display")
                                             action:@selector(manageSecondary:)
                                      keyEquivalent:@""];
     self.secondaryOption.target = self;
     self.secondaryOption.enabled = NO;
-    [quick addItemWithTitle:@"打开画中画…" action:@selector(pip:) keyEquivalent:@""].target = self;
+    [quick addItemWithTitle:LDText(@"打开画中画…", @"Picture in Picture…") action:@selector(pip:) keyEquivalent:@""].target = self;
     [quick addItem:NSMenuItem.separatorItem];
-    [quick addItemWithTitle:@"退出 LumaDesk" action:@selector(terminate:) keyEquivalent:@"q"];
+    [quick addItemWithTitle:LDText(@"退出 LumaDesk", @"Quit LumaDesk") action:@selector(terminate:) keyEquivalent:@"q"];
     self.quickMenu = quick;
-    self.item.button.target = self;
-    self.item.button.action = @selector(toggleMenu:);
-    [self.item.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
-    EventTypeSpec event = {kEventClassKeyboard, kEventHotKeyPressed};
-    InstallApplicationEventHandler(hotEvent, 1, &event, (__bridge void *)self, NULL);
+    self.hotOption.state = self.hasHotkeys ? NSControlStateValueOn : NSControlStateValueOff;
+    self.sleepOption.state = self.sleepAssertion ? NSControlStateValueOn : NSControlStateValueOff;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     self.queue = dispatch_queue_create("local.lumadesk.commands", DISPATCH_QUEUE_SERIAL);
@@ -414,11 +478,11 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
             callEngine(@"{\"op\":\"previewStartup\"}");
         });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            fprintf(stderr, "Preview timed out\n");
+            fprintf(stderr, "%s\n", LDText(@"预览超时", @"Preview timed out").UTF8String);
             exit(2);
         });
     }
-    [self.web loadHTMLString:self.page baseURL:nil];
+    [self.web loadHTMLString:loadingPage(self.page) baseURL:nil];
 }
 - (void)webView:(WKWebView *)view
     decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -429,7 +493,7 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
     if (view == self.web)
         self.panelReady = NO;
-    [view loadHTMLString:view == self.menuWeb ? self.menuPage : self.page baseURL:nil];
+    [view loadHTMLString:loadingPage(view == self.menuWeb ? self.menuPage : self.page) baseURL:nil];
 }
 - (void)savePreview {
     // WKWebView renders its own page. No screen capture or user desktop access.
@@ -454,14 +518,14 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
       didReceiveScriptMessage:(WKScriptMessage *)msg
                  replyHandler:(void (^)(id, NSString *))reply {
     if (self.quitting || !msg.frameInfo.mainFrame || ![msg.body isKindOfClass:NSDictionary.class]) {
-        reply(nil, @"命令不可用");
+        reply(nil, LDText(@"命令不可用", @"Command unavailable"));
         return;
     }
     NSDictionary *v = msg.body;
     NSString *op = v[@"op"];
     if (![op isKindOfClass:NSString.class] ||
         [@[ @"quit", @"startup", @"previewStartup", @"topology" ] containsObject:op]) {
-        reply(nil, @"操作无效");
+        reply(nil, LDText(@"操作无效", @"Invalid action"));
         return;
     }
     if ([op isEqual:@"secondaryMenu"]) {
@@ -500,7 +564,7 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
     }
     if (self.snapshot.length &&
         ![@[ @"list", @"status", @"select", @"inspect", @"settings" ] containsObject:op]) {
-        reply(nil, @"预览为只读模式");
+        reply(nil, LDText(@"预览为只读模式", @"Previews are read-only"));
         return;
     }
     if (fromMenu) {
@@ -528,25 +592,47 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
         reply(@{@"ok" : @YES}, nil);
         return;
     }
-    if ([@[ @"settings", @"awake", @"hotkeys" ] containsObject:op]) {
+    if ([@[ @"settings", @"awake", @"hotkeys", @"language" ] containsObject:op]) {
+        if ([op isEqual:@"language"]) {
+            NSString *value = v[@"value"];
+            if (fromMenu || ![value isKindOfClass:NSString.class] || !validLanguage(value)) {
+                reply(nil, LDText(@"不支持此语言", @"Unsupported language"));
+                return;
+            }
+            languageChoice = [value copy];
+            [languageDefaults setObject:languageChoice forKey:@"InterfaceLanguage"];
+            BOOL next = englishFor(languageChoice);
+            if (next != inEnglish) {
+                inEnglish = next;
+                ld_set_english(inEnglish);
+                [self menus];
+                [NSNotificationCenter.defaultCenter postNotificationName:@"LDLanguageChanged" object:self];
+                [self.menuWeb evaluateJavaScript:@"window.reloadMenu?.()" completionHandler:nil];
+            }
+        }
         if ([op isEqual:@"awake"] && ![self stayAwake:[v[@"value"] boolValue]]) {
-            reply(nil, @"无法更改防休眠状态");
+            reply(nil, LDText(@"无法更改防休眠状态", @"Could not change the keep-awake setting."));
             return;
         }
         if ([op isEqual:@"hotkeys"] && ![self setHotkeys:[v[@"value"] boolValue]]) {
-            reply(nil, @"快捷键已被其他应用占用");
+            reply(nil, LDText(@"快捷键已被其他应用占用", @"Another app is using these shortcuts."));
             return;
         }
         reply(@{
             @"ok" : @YES,
-            @"data" : @{@"hotkeys" : @(self.hasHotkeys), @"awake" : @(self.sleepAssertion != 0)}
+            @"data" : @{
+                @"hotkeys" : @(self.hasHotkeys),
+                @"awake" : @(self.sleepAssertion != 0),
+                @"language" : languageChoice,
+                @"locale" : LDText(@"zh-Hans", @"en")
+            }
         },
               nil);
         return;
     }
     NSData *data = [NSJSONSerialization dataWithJSONObject:v options:0 error:nil];
     if (!data) {
-        reply(nil, @"命令格式无效");
+        reply(nil, LDText(@"命令格式无效", @"Invalid command format"));
         return;
     }
     NSString *payload = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -554,7 +640,7 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
         NSString *result = callEngine(payload);
         dispatch_async(dispatch_get_main_queue(), ^{
             if ([op isEqual:@"select"] && [v[@"label"] isKindOfClass:NSString.class]) {
-                self.selected.title = [@"当前 · " stringByAppendingString:v[@"label"]];
+                self.selected.title = [LDText(@"当前 · ", @"Selected · ") stringByAppendingString:v[@"label"]];
             }
             if ([op isEqual:@"step"]) {
                 [self showHUD:engineReply(result) key:v[@"key"]];
@@ -610,12 +696,15 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
                 if (!self.snapshot.length && ![reply[@"ok"] boolValue]) {
                     NSAlert *alert = [NSAlert new];
                     alert.alertStyle = NSAlertStyleWarning;
-                    alert.messageText = @"未能完全恢复显示器设置";
+                    alert.messageText = LDText(@"未能完全恢复显示器设置", @"Some display settings could not be restored");
                     alert.informativeText = [NSString stringWithFormat:
-                        @"%@\n\n请重新打开 LumaDesk 尝试恢复副屏。如果仍无画面，请重新连接外接显示器，"
-                         "并在“系统设置”的“显示器”中检查排列和分辨率。",
-                        reply[@"error"] ?: @"恢复显示器时出现错误。"];
-                    [alert addButtonWithTitle:@"退出 LumaDesk"];
+                        LDText(@"%@\n\n请重新打开 LumaDesk 尝试恢复副屏。如果仍无画面，请重新连接外接显示器，"
+                                "并在“系统设置”的“显示器”中检查排列和分辨率。",
+                               @"%@\n\nReopen LumaDesk to restore the secondary display. If it remains blank, "
+                                "reconnect the monitor and check the layout and resolution in System Settings "
+                                "→ Displays."),
+                        reply[@"error"] ?: LDText(@"恢复显示器时出现错误。", @"An error occurred while restoring the display.")];
+                    [alert addButtonWithTitle:LDText(@"退出 LumaDesk", @"Quit LumaDesk")];
                     [NSApp activateIgnoringOtherApps:YES];
                     [alert runModal];
                 }

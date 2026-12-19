@@ -87,7 +87,7 @@ function mockDesk() {
     3: { errors: {} },
   };
   const library = { presets: {}, favorites: { 'mock-2': [samsung.modes[3].key] } };
-  const settings = { awake: false, hotkeys: false };
+  const settings = { awake: false, hotkeys: false, language: 'system', locale: 'zh-Hans' };
   const calls = [];
   const mock = { calls, samsung, internal, displays, suspended, values, library, fail: {}, issues: [] };
   const status = () => ({ remaining: mock.trial ? 15000 : null });
@@ -125,7 +125,10 @@ function mockDesk() {
     }
     if (op === 'arrange') {
       assert.ok(!d.mirror && Number.isInteger(p.x) && Number.isInteger(p.y));
-      assert.deepEqual([...p.screens].sort((a, b) => a.id - b.id), layoutSnapshot(displays));
+      assert.deepEqual(
+        [...p.screens].sort((a, b) => a.id - b.id),
+        layoutSnapshot(displays),
+      );
     }
     if (op === 'mirror') {
       assert.ok(!d.main, 'the main display may not be made a mirror follower');
@@ -146,6 +149,11 @@ function mockDesk() {
     // The system can accept a switch command but leave the display list unchanged.
     if (mock.ignore === op) return null;
     switch (op) {
+      case 'language':
+        assert.ok(['system', 'zh-Hans', 'en'].includes(value));
+        settings.language = value;
+        settings.locale = value === 'system' ? mock.systemLocale || 'zh-Hans' : value;
+        return settings;
       case 'settings':
         return settings;
       case 'awake':
@@ -277,7 +285,15 @@ function mockDesk() {
       const data = request(p);
       const result = data?.ok === false ? data : { ok: true, data };
       // The native bridge replies with either an NSDictionary or Rust JSON.
-      const reply = ['awake', 'hotkeys', 'settings', 'ready', 'pip', 'secondaryMenu'].includes(p.op)
+      const reply = [
+        'awake',
+        'hotkeys',
+        'settings',
+        'language',
+        'ready',
+        'pip',
+        'secondaryMenu',
+      ].includes(p.op)
         ? result
         : JSON.stringify(result);
       // Hold an acknowledgement until the test has sent repeat clicks.
@@ -290,7 +306,7 @@ function mockDesk() {
   return mock;
 }
 
-async function run(browser) {
+async function run(browser, languages = false) {
   const mock = mockDesk();
   const context = await browser.newContext({
     viewport: { width: 890, height: 850 },
@@ -359,7 +375,10 @@ async function run(browser) {
     assert.equal(await el('.roles').count(), 1);
     await equals('#primary', primary.uuid);
     if (target) await equals('#secondary', target.uuid);
-    assert.deepEqual(mock.displays.filter((s) => s.main), [primary]);
+    assert.deepEqual(
+      mock.displays.filter((s) => s.main),
+      [primary],
+    );
     await hidden('dialog');
   };
   const expectRoleLock = async () => {
@@ -483,6 +502,113 @@ async function run(browser) {
     await equals('#adj-contrast', 75);
     await expectSwitch(true);
     await expectRoles(mock.samsung, mock.internal);
+    if (languages) {
+      const english = async (name) => {
+        const errors = await page.evaluate(() => {
+          const issues = [];
+          const candidates = document.querySelectorAll(
+            'main, aside, dialog[open], button, a, .setting, .nav, .tabs, .powerbar, .roles',
+          );
+          for (const node of candidates) {
+            if (!node.offsetWidth) continue;
+            if (node.scrollWidth > node.clientWidth + 1)
+              issues.push(node.className + ' overflows ' + (node.scrollWidth - node.clientWidth) + 'px');
+          }
+          // The language picker intentionally includes language names in their own script.
+          for (const e of document.querySelectorAll('aside,main,dialog[open]')) {
+            const copy = e.cloneNode(true);
+            copy.querySelectorAll('.setting:has(#language), #language').forEach((item) => item.remove());
+            const labels = [
+              copy.textContent,
+              ...[...copy.querySelectorAll('*')].flatMap((n) =>
+                ['aria-label', 'title', 'placeholder', 'aria-valuetext'].map(
+                  (k) => n.getAttribute(k) || '',
+                ),
+              ),
+            ].join(' ');
+            const residual = labels.match(/[\p{Script=Han}]+/gu);
+            if (residual) issues.push(...residual);
+          }
+          return issues;
+        });
+        assert.deepEqual(errors, [], name);
+      };
+      async function choose(value, expected) {
+        await el('#language').selectOption(value);
+        await page.waitForFunction(
+          ([value, lang]) =>
+            document.documentElement.lang === lang &&
+            document.querySelector('#language')?.value === value &&
+            !document.querySelector('#language').disabled,
+          [value, expected],
+        );
+        assert.equal(last('language').value, value);
+      }
+      await click('settings');
+      await equals('#language', 'system');
+      await choose('en', 'en');
+      await text('h1', /Settings/i);
+      await english('Settings');
+      await screenshot('mock-settings-en.png');
+      await rescan();
+      await equals('#language', 'en');
+      assert.equal(mock.selected, mock.samsung.id);
+      assert.doesNotMatch(last('secondaryMenu').title, /\p{Script=Han}/u);
+      assert.equal(count('disconnect') + count('main') + count('hardware'), 0);
+      passed('设置页切到英语并刷新，主副屏、快捷菜单和当前设备状态保持一致');
+      for (const small of [false, true]) {
+        await page.setViewportSize(small ? { width: 780, height: 525 } : { width: 890, height: 900 });
+        await page.emulateMedia({ colorScheme: small ? 'dark' : 'light' });
+        await click('device', 2);
+        await visible('#adj-brightness');
+        for (const t of ['light', 'modes', 'info', 'sound']) {
+          await tab(t);
+          await english(t);
+          if (!small) await screenshot('mock-' + t + '-en.png');
+        }
+        await click('arrange');
+        await mapPanel(mock.internal).click();
+        await visible('#posX');
+        await english('layout');
+        if (!small) await screenshot('mock-arrange-en.png');
+        await click('virtual');
+        await visible('dialog');
+        await english('virtual display');
+        await page.keyboard.press('Escape');
+        await hidden('dialog');
+        await click('device', 1);
+        await equals('#adj-brightness', 61);
+        await english('internal display');
+        await click('settings');
+        await english('language picker');
+      }
+      passed('英文主面板、排列、虚拟屏弹窗及最小窗口暗色模式无残留中文或横向溢出');
+      await page.setViewportSize({ width: 890, height: 790 });
+      await page.emulateMedia({ colorScheme: 'light' });
+      await click('device', 1);
+      await visible('#adj-brightness');
+      await secondary.click();
+      await visible('#side [data-a=reconnect]');
+      await visible('[data-a=secondary-toggle][aria-busy=false]');
+      await english('restore display');
+      await screenshot('mock-restore-en.png');
+      await sideRestore.click();
+      await hidden('#side [data-a=reconnect]');
+      await visible('[data-a=secondary-toggle][aria-busy=false]');
+      await click('device', 1);
+      await click('settings');
+      mock.systemLocale = 'en';
+      await choose('zh-Hans', 'zh-Hans');
+      await text('h1', /设置与快捷键/);
+      await choose('system', 'en');
+      await text('h1', /Settings/i);
+      await choose('zh-Hans', 'zh-Hans');
+      await text('h1', /设置与快捷键/);
+      assert.equal(mock.selected, mock.internal.id);
+      assert.equal(count('language'), 4);
+      passed('英文、简体中文、跟随系统可来回切换，保持已选择的内建屏');
+      return;
+    }
     await screenshot('mock-light.png');
     await tab('modes');
     await page.setViewportSize({ width: 890, height: 900 });
@@ -517,7 +643,9 @@ async function run(browser) {
     delete mock.fail.main;
     mock.ignore = 'main';
     await swap.click();
-    await el('.role-error').filter({ hasText: /未|没有|失败|仍|重试/ }).waitFor();
+    await el('.role-error')
+      .filter({ hasText: /未|没有|失败|仍|重试/ })
+      .waitFor();
     await expectRoles(mock.samsung, mock.internal);
     assert.equal(count('main'), 2);
     assert.ok(mock.calls.findLastIndex((p) => p.op === 'list') > mock.calls.indexOf(last('main')));
@@ -813,11 +941,7 @@ async function run(browser) {
     await click('arrange');
     await expectRoles(mock.samsung, mock.internal);
     await changeRoles(() => swap.click(), mock.internal, mock.samsung);
-    await changeRoles(
-      () => primaryPicker.selectOption(mock.samsung.uuid),
-      mock.samsung,
-      mock.internal,
-    );
+    await changeRoles(() => primaryPicker.selectOption(mock.samsung.uuid), mock.samsung, mock.internal);
     passed('屏幕排列页共用主副屏选择和互换操作');
 
     await mapPanel(mock.internal).click();
@@ -1093,7 +1217,8 @@ async function run(browser) {
   fs.mkdirSync(output, { recursive: true });
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   try {
-    await run(browser);
+    if (!process.env.LUMADESK_LANGUAGE_TEST_ONLY) await run(browser);
+    await run(browser, true);
   } finally {
     await browser.close();
   }
