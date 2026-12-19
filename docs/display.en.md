@@ -38,9 +38,9 @@ The white bar marks the main display. When you move it, its new position becomes
 
 ## Extend or mirror the desktop
 
-Choose a mode in the upper-right corner of the main panel or on the **Display Arrangement** (屏幕排列) page. **Extend Desktop** (扩展屏幕) gives each display its own area of the desktop. **Duplicate (Mirror)** (复制（镜像）) shows the main display’s content on the secondary display by default. macOS may adjust the resolution and move windows. Mirrored displays share one position on the map. Switch back to extended mode to drag them separately.
+Choose a mode in the upper-right corner of the main panel or on the **Display Arrangement** (屏幕排列) page. **Extend Desktop** (扩展屏幕) gives each display its own area of the desktop. **复制（镜像）** (Duplicate or Mirror) shows the main display’s content on the secondary display by default. macOS may adjust the resolution and move windows. Mirrored displays share one position on the map. Switch back to extended mode to drag them separately.
 
-With several displays, select the target secondary display at the top of the window. On the arrangement page, choose a **Mirror Source** (镜像源), then click **Duplicate (Mirror)**. To stop mirroring, select the display showing the copy and click **Extend Desktop**.
+With several displays, select the target secondary display at the top of the window. On the arrangement page, choose a **Mirror Source** (镜像源), then click **复制（镜像）**. To stop mirroring, select the display showing the copy and click **Extend Desktop**.
 
 LumaDesk uses [CGConfigureDisplayMirrorOfDisplay](https://developer.apple.com/documentation/coregraphics/cgconfiguredisplaymirrorofdisplay%28_%3A_%3A_%3A%29) to apply the change. Because [mirroring onto a virtual display can cause compatibility problems](https://github.com/SamuelRioTz/SimpleDisplay#how-it-works), virtual displays can only extend the desktop or serve as the mirror source.
 
@@ -59,7 +59,7 @@ cargo test display::tests
 cargo test display::tests::read_only_live_display_enumeration -- --ignored
 ```
 
-The following check uses connected displays. It stages the coordinates for a new main display, cancels the configuration, and verifies that the layout stayed the same.
+When an independent secondary display is available, the following check stages the coordinates for a new main display, cancels the configuration, and verifies that the layout stayed the same.
 
 ```sh
 cargo test display::tests::stage_main_and_cancel -- --ignored --nocapture

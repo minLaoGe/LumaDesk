@@ -49,13 +49,13 @@ cargo test display::tests
 cargo test display::tests::read_only_live_display_enumeration -- --ignored
 ```
 
-下面的实机检查暂存新的主屏坐标并取消配置，随后验证现有排列未改变。
+有独立工作的副屏时，下面的实机检查会暂存新的主屏坐标并取消配置，随后验证现有排列未改变。
 
 ```sh
 cargo test display::tests::stage_main_and_cancel -- --ignored --nocapture
 ```
 
-排列和镜像配置也可分别暂存后取消，测试要求外接主屏和独立工作的内建副屏。
+排列和镜像配置也可分别暂存后取消，测试要求恰好两块独立工作的屏幕，外接屏为主屏，内建屏为副屏。条件不满足时会跳过配置步骤。
 
 ```sh
 node scripts/layout-test.cjs
