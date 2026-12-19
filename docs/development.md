@@ -16,7 +16,7 @@ bin="$HOME/Applications/LumaDesk.app/Contents/MacOS/lumadesk"
 "$bin" --help
 ```
 
-退出已有实例后，使用 `"$bin" --menu` 启动并展开菜单栏面板，使用 `"$bin" --arrange` 打开屏幕排列页，或使用 `"$bin" --settings` 打开设置。追加 `--awake` 可在启动时申请保持屏幕常亮。
+退出已有实例后，使用 `"$bin" --menu` 启动并展开菜单栏面板，使用 `"$bin" --arrange` 打开屏幕排列页，使用 `"$bin" --settings` 打开设置，或使用 `"$bin" --sleep-timer` 打开睡眠定时页。打开此页不会新建定时。追加 `--awake` 可在启动时申请保持屏幕常亮。
 
 从 v0.7.0 起，命令行会读取应用的[界面语言](guide.md#界面语言)。设置顶部的 **Language / 语言** 提供跟随系统（`system`，默认）、简体中文（`zh-Hans`）和英文（`en`）。更改选择后，下次运行命令时会使用新语言。
 
@@ -27,6 +27,7 @@ LUMADESK_LANGUAGE=en "$bin" --help
 LUMADESK_LANGUAGE=zh-Hans "$bin" --help
 LUMADESK_LANGUAGE=en "$bin" --settings --preview /tmp/ld-settings-en.png
 LUMADESK_LANGUAGE=zh-Hans "$bin" --settings --preview /tmp/ld-settings-zh.png
+LUMADESK_LANGUAGE=en "$bin" --sleep-timer --preview /tmp/ld-sleep-en.png
 ```
 
 需要写入时，`set ID brightness 50` 调至 50%，`mode ID MODE` 在交互式终端试用指定模式。切换输入源必须在命令末尾加 `--confirm`。命令行与图形界面是独立进程，避免同时向同一台显示器发送 DDC 请求。`edid ID FILE` 只创建新文件。
@@ -57,8 +58,18 @@ Cargo 的构建目录为 `target/Build.noindex/`，打包脚本生成 `dist/Buil
 
 按 `scripts/menu-smoke.m` 文件开头的命令，可测试状态栏按钮、原生弹出框尺寸和设置跳转。测试使用真实 AppKit 和 WebKit，并用模拟显示器代替硬件。
 
+睡眠定时测试使用独立的偏好设置和模拟时钟，最后通过主运行循环验证到点回调。测试程序没有链接系统睡眠函数。按 `scripts/menu-smoke.m` 文件开头的命令编译后，用 `--timer-test` 测试菜单栏、主窗口、30 秒提醒、取消和跳过本次。此测试只记录请求次数。
+
+```sh
+mkdir -p target/Build.noindex
+xcrun clang -fobjc-arc -fblocks -Wall -Werror -mmacosx-version-min=14.0 scripts/test-sleep.m \
+  native/sleep_timer.m -framework Foundation -o target/Build.noindex/test-sleep
+target/Build.noindex/test-sleep
+```
+
 ## 实现与边界
 
+- `native/sleep_timer.m` 管理本地定时、唤醒和时钟调整。到点时由 `src/sleep.rs` 通过 [IOPMSleepSystem](https://developer.apple.com/documentation/iokit/1557121-iopmsleepsystem) 请求整机睡眠。预览模式不启动定时器。
 - Rust 实现设备匹配、DDC/CI、显示配置、色彩计算、ICC、试用还原、持久化及命令行。代码位于 `src/`。
 - Objective-C 连接 AppKit、菜单栏、全局快捷键、系统选择器和虚拟屏。界面位于 `ui/`，使用本地 WebKit，资源全部嵌入可执行文件，无本地 HTTP 服务。
 - 虚拟屏创建参考 [Chromium 公开的 macOS 接口用法](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/display/mac/test/virtual_display_util_mac.mm)。预览使用 [Apple ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos)。

@@ -16,7 +16,7 @@ bin="$HOME/Applications/LumaDesk.app/Contents/MacOS/lumadesk"
 "$bin" --help
 ```
 
-Quit any running instance before launching the app from Terminal. Use `"$bin" --menu` to open the menu bar panel, `"$bin" --arrange` to open the layout editor, or `"$bin" --settings` to open Settings. Append `--awake` to request that displays stay awake.
+Quit any running instance before launching the app from Terminal. Use `"$bin" --menu` to open the menu bar panel, `"$bin" --arrange` to open the layout editor, `"$bin" --settings` to open Settings, or `"$bin" --sleep-timer` to open the sleep timer page. Opening this page does not create a timer. Append `--awake` to request that displays stay awake.
 
 Starting with v0.7.0, the CLI reads the app’s [interface language](guide.en.md#interface-language). The **Language / 语言** menu in Settings offers **Follow System** (`system`, the default), **简体中文** (`zh-Hans`), and **English** (`en`). Changes apply to the next command.
 
@@ -27,6 +27,7 @@ LUMADESK_LANGUAGE=en "$bin" --help
 LUMADESK_LANGUAGE=zh-Hans "$bin" --help
 LUMADESK_LANGUAGE=en "$bin" --settings --preview /tmp/ld-settings-en.png
 LUMADESK_LANGUAGE=zh-Hans "$bin" --settings --preview /tmp/ld-settings-zh.png
+LUMADESK_LANGUAGE=en "$bin" --sleep-timer --preview /tmp/ld-sleep-en.png
 ```
 
 | Command after `"$bin"` | Effect |
@@ -74,8 +75,18 @@ Use `"$bin" --preview /tmp/ld-panel.png` to render the main window into a new fi
 
 The commands at the top of `scripts/menu-smoke.m` exercise the status bar button, native popover sizing, and navigation to settings. They use AppKit and WebKit with simulated displays.
 
+The sleep timer tests use an isolated preferences domain and a simulated clock, then check delivery on the main run loop. The test executable does not link the system sleep function. To check the menu bar, main window, 30-second warning, cancellation, and daily skip button, build `scripts/menu-smoke.m` as described in its header and run it with `--timer-test`. This test counts sleep requests without sending them to macOS.
+
+```sh
+mkdir -p target/Build.noindex
+xcrun clang -fobjc-arc -fblocks -Wall -Werror -mmacosx-version-min=14.0 scripts/test-sleep.m \
+  native/sleep_timer.m -framework Foundation -o target/Build.noindex/test-sleep
+target/Build.noindex/test-sleep
+```
+
 ## Implementation
 
+- `native/sleep_timer.m` manages local schedules, wake events, and clock changes. At the deadline, `src/sleep.rs` calls [IOPMSleepSystem](https://developer.apple.com/documentation/iokit/1557121-iopmsleepsystem) to request sleep for the whole Mac. Previews never start the scheduler.
 - Rust in `src/` handles device matching, DDC/CI, display configuration, color calculations, ICC profiles, mode trials and restoration, local storage, and the CLI.
 - Objective-C in `native/` connects AppKit, the menu bar, global shortcuts, the system picker, and virtual displays. WebKit renders the interface from `ui/`. The executable embeds the assets and runs without a local HTTP server.
 - Virtual displays draw on [Chromium’s macOS implementation](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/display/mac/test/virtual_display_util_mac.mm). Picture in Picture uses [Apple ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos).

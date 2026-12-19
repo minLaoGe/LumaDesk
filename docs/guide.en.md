@@ -48,6 +48,23 @@ Both controls are available in the upper-right corner of the main panel, on the 
 - **Secondary display switch.** The **Secondary** menu at the top of the window shows which display the switch controls. Click the green **Secondary on** switch to disable output, or the gray **Secondary off** switch to restore it. The change takes effect without a confirmation prompt. Windows may move to the main display. If an external monitor is your main display and your MacBook’s built-in display is secondary, the switch controls the built-in display. You can also turn off the external monitor directly from its own switch in the menu bar panel.
 - **Multiple secondary displays.** Use the **Secondary** menu to choose which display to control. The others keep working. A disabled display stays selected, and you can also click **Reconnect** in the sidebar. Click the menu bar icon to see each display’s status. The checkmark in the right-click menu follows the main window’s selection. If only one display is available or mirroring prevents switching, look beside the switch for an explanation and **Rescan**. See [recovery steps and limitations](display.en.md#secondary-display-switch).
 
+## Sleep timer
+
+When the timer ends, LumaDesk asks macOS to put **your entire Mac to sleep**. You can close the main window, but keep LumaDesk running.
+
+- **Quick countdown.** Open **Tools → Sleep timer** in the menu bar. Click **15 min**, **30 min**, **1 hr**, or **2 hr** to start immediately.
+- **Custom countdown.** Click **Custom & scheduled sleep…** or press **⌘2** in the main window. Choose **Countdown**, enter a whole number of minutes from 1 to 1440, and click **Start countdown**.
+- **Scheduled sleep.** Choose **One time** and set a future date and time, or choose **Daily** and set a local time. Check the preview and click **Schedule sleep**.
+
+<p align="center">
+  <img src="sleep-en.png" width="73%" alt="Sleep timer settings and sleep time preview in the main window">
+  <img src="menu-sleep-active-en.png" width="23%" alt="Time remaining and Cancel timer in the menu bar">
+</p>
+
+Only one timer can run at a time. Click **Replace timer** in the main window to change it, or **Cancel timer** in either the main window or the menu bar to stop it. A reminder appears 30 seconds before sleep. For a daily timer, choose **Skip this time** to keep the schedule or **Cancel daily timer** to stop it.
+
+You can leave **Keep Displays Awake** on. LumaDesk pauses it when the timer ends and tries to restore it when your Mac wakes. If LumaDesk isn’t running or your Mac is already asleep at the scheduled time, LumaDesk skips that occurrence. Daily timers resume at the next scheduled time.
+
 ## Brightness, color, and other tools
 
 1. To adjust an external monitor’s backlight, start with **Hardware brightness**. The monitor, cable, and any adapters must support DDC/CI. If several display utilities use the same connection, requests may time out. Try **Software brightness** if hardware control is unavailable.
@@ -62,6 +79,7 @@ Both controls are available in the upper-right corner of the main panel, on the 
 | Control | What happens to the setting |
 | --- | --- |
 | Interface language | LumaDesk saves your choice in your macOS user preferences. The CLI reads it too. [Override the language for one command](development.en.md#command-line) |
+| Sleep timer | Timers can only put your Mac to sleep while LumaDesk is running. Reopening the app restores unexpired timers and daily schedules. |
 | Built-in backlight and external DDC controls | The hardware or macOS stores the setting. LumaDesk leaves it in place when you quit. Volume control requires compatible audio hardware. After an input change, you may need the monitor’s physical buttons to switch back. |
 | Main display | The choice applies to the current login session. After you reconnect a display, LumaDesk shows the arrangement macOS reports. |
 | Secondary display switch | Disables video output for the current login session. LumaDesk tries to restore it when you quit. Recovery records contain device identifiers and apply only to that session. |

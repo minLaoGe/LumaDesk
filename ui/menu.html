@@ -422,6 +422,40 @@
       .drawer .entry .end {
         transform: none;
       }
+      #sleep-remaining {
+        margin-left: auto;
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+        font-weight: 550;
+        white-space: nowrap;
+      }
+      #sleep-remaining + .end {
+        margin-left: 0;
+      }
+      .sleep-detail {
+        padding: 4px 8px 3px;
+        font-size: 12px;
+        line-height: 1.4;
+      }
+      .sleep-actions {
+        display: flex;
+        gap: 5px;
+        margin-top: 7px;
+      }
+      .sleep-actions button {
+        flex: 1;
+        min-height: 25px;
+        border-radius: 7px;
+        background: var(--glass);
+        box-shadow: inset 0 0 0 0.6px var(--edge);
+      }
+      .sleep-actions button:enabled:hover {
+        box-shadow: inset 0 0 0 1px var(--blue);
+      }
+      .sleep-actions button:enabled:active {
+        background: var(--blue);
+        color: white;
+      }
       #diagram {
         height: 128px;
         position: relative;
@@ -519,6 +553,7 @@
         pip: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M11 11h8v6h-8Z" fill="currentColor" fill-opacity=".38"/>',
         awake:
           '<path d="M3 9h15v6q0 5-5 5H8q-5 0-5-5Zm15 1h1a3 3 0 1 1 0 6h-1M6 6q-2-1 0-3m5 3q-2-1 0-3m5 3q-2-1 0-3"/>',
+        sleep: '<path d="M20.7 14.2A9 9 0 0 1 9.8 3.3a9 9 0 1 0 10.9 10.9Z"/>',
         refresh: '<path d="M20.5 11a8.5 8.5 0 1 0-2 6.5M21 5v6h-6"/>',
         settings:
           '<circle cx="12" cy="12" r="7.3"/><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9.2" stroke-width="3" stroke-dasharray=".3 3.31"/>',
@@ -573,6 +608,9 @@
       function applyPreferences(settings) {
         const locale = settings.locale === 'en' ? 'en' : 'zh-Hans';
         const changed = prefs.locale !== locale;
+        // A display scan may return settings from before a newer timer change.
+        if ((settings.sleepRevision ?? -1) < (prefs.sleepRevision ?? -1))
+          settings = { ...settings, sleep: prefs.sleep, sleepRevision: prefs.sleepRevision };
         prefs = { ...settings, locale };
         document.documentElement.lang = locale;
         if (changed) {
@@ -672,6 +710,79 @@
           })
           .join('');
       }
+      let sleepTick, sleepPending = false;
+      // The native scheduler owns the deadline, including while this view is hidden.
+      function updateSleepClock() {
+        clearTimeout(sleepTick);
+        const clock = $('#sleep-remaining');
+        if (!clock || !prefs.sleep) return;
+        const ms = prefs.sleep.at - Date.now();
+        const seconds = Math.max(0, Math.ceil(ms / 1000));
+        const pad = (n) => String(n).padStart(2, '0');
+        clock.textContent = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+          .map(pad).join(':');
+        if (!document.hidden && ms > 0)
+          sleepTick = setTimeout(updateSleepClock, ms % 1000 || 1000);
+      }
+      document.addEventListener('visibilitychange', updateSleepClock);
+      function sleepItem() {
+        const task = prefs.sleep;
+        const title = tr('睡眠定时', 'Sleep timer') +
+          (task ? '<span id="sleep-remaining" role="timer"></span>' : '');
+        if (pane !== 'sleep') return drawer('sleep', 'sleep', title, '');
+        const disabled = sleepPending ? 'disabled' : '';
+        let description, actions;
+        if (task) {
+          const time = esc(task.time);
+          const due = esc(task.date) + ' ' + time;
+          description = task.mode === 'daily'
+            ? tr(`每天 ${time} 让 Mac 睡眠`, `Put Mac to sleep daily at ${time}`)
+            : tr(`Mac 将于 ${due} 睡眠`, `Mac sleeps at ${due}`);
+          actions = `<button data-a="sleep-cancel" data-id="${esc(task.id)}" ${disabled}>${tr('取消定时', 'Cancel timer')}</button>`;
+        } else {
+          description = tr('选择多久后让 Mac 睡眠', 'Put Mac to sleep in');
+          actions = [15, 30, 60, 120].map((minutes) => {
+            const label = minutes < 60 ? minutes + tr(' 分钟', ' min') : minutes / 60 + tr(' 小时', ' hr');
+            return `<button data-a="sleep-preset" data-minutes="${minutes}" ${disabled}>${label}</button>`;
+          }).join('');
+        }
+        const content = `<div class="sleep-detail">${description}
+          <div class="sleep-actions">${actions}</div></div>` +
+          row('sleep-settings', 'settings', tr('自定义与定时…', 'Custom & scheduled sleep…'), true, sleepPending)
+            .replace('class="row"', 'class="row entry"');
+        return drawer('sleep', 'sleep', title, content);
+      }
+      function refreshSleep() {
+        const view = $('#sleep-control');
+        if (!view) return;
+        const focused = view.contains(document.activeElement);
+        view.innerHTML = sleepItem();
+        updateSleepClock();
+        if (focused) view.querySelector('[data-a=sleep]').focus({ preventScroll: true });
+        fit();
+      }
+      window.sleepTimerChanged = (settings) => {
+        if ((settings.sleepRevision ?? -1) < (prefs.sleepRevision ?? -1)) return;
+        prefs.sleepRevision = settings.sleepRevision;
+        prefs.sleep = settings.sleep;
+        if (!sleepPending) refreshSleep();
+      };
+      async function editSleep(button) {
+        if (sleepPending || !button.isConnected) return;
+        const cancel = button.dataset.a === 'sleep-cancel';
+        if (cancel ? prefs.sleep?.id !== button.dataset.id : prefs.sleep) return;
+        sleepPending = true;
+        refreshSleep();
+        try {
+          const settings = cancel
+            ? await cmd('cancelSleep', { id: button.dataset.id })
+            : await cmd('scheduleSleep', { mode: 'countdown', minutes: Number(button.dataset.minutes) });
+          window.sleepTimerChanged(settings);
+        } finally {
+          sleepPending = false;
+          refreshSleep();
+        }
+      }
       function tools() {
         const options = tr('更多选项', 'More Options');
         $('#tools').innerHTML =
@@ -685,6 +796,7 @@
       ${drawer('mirror', 'mirror', tr('扩展与镜像', 'Extend or Mirror'), pane === 'mirror' ? mirrorPane() : '')}
       ${row('pip', 'pip', tr('画中画…', 'Picture in Picture…'), true)}
       ${option('awake', 'awake', tr('保持屏幕常亮', 'Keep Displays Awake'))}
+      <div id="sleep-control">${sleepItem()}</div>
       ${row('refresh', 'refresh', tr('重新检测显示器', 'Detect Displays'))}
       ${row('settings', 'settings', tr('设置…', 'Settings…'))}
       ${row('quit', 'quit', tr('退出 LumaDesk', 'Quit LumaDesk'))}
@@ -702,6 +814,7 @@
         : ''
     }
     <footer><button class="ellipsis glass" data-a="more" aria-label="${options}" aria-expanded="${more}" title="${options}">${icon('dots')}</button></footer>`;
+        updateSleepClock();
       }
       // Keep one mode per logical size. Prefer the current pixel density and refresh
       // rate, and always use the exact active mode at the slider's resting position.
@@ -1113,6 +1226,12 @@
             return navigate('light', d);
           case 'modes':
             return navigate('modes', d);
+          case 'sleep-settings':
+            return navigate('sleep');
+          case 'sleep-preset':
+          case 'sleep-cancel':
+            return editSleep(button);
+          case 'sleep':
           case 'map':
           case 'mirror':
             pane = pane === a ? '' : a;
@@ -1234,6 +1353,8 @@
       }
       document.addEventListener('click', (e) => {
         const b = e.target.closest('button[data-a]');
+        // A double-click can land on the new button that replaced the first.
+        if (e.detail > 1 && b?.closest('.sleep-actions')) return;
         if (b && !b.disabled)
           act(b).catch((err) => {
             b.disabled = false;

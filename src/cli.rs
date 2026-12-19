@@ -9,6 +9,7 @@ const USAGE_ZH: &str = "LumaDesk · macOS 显示器控制
   lumadesk --menu                展开菜单栏的显示器面板
   lumadesk --arrange             打开屏幕排列和扩展、镜像设置
   lumadesk --settings            打开设置页
+  lumadesk --sleep-timer         打开 Mac 睡眠定时页
   lumadesk --awake               启动面板并保持屏幕常亮
   lumadesk list [--json]         查看已连接的显示器
   lumadesk modes ID              查看全部模式，含 HiDPI 与刷新率
@@ -26,6 +27,7 @@ const USAGE_EN: &str = "LumaDesk · Display controls for macOS
   lumadesk --menu                Open the menu bar panel
   lumadesk --arrange             Open display arrangement and mirroring settings
   lumadesk --settings            Open settings
+  lumadesk --sleep-timer         Open the Mac sleep timer
   lumadesk --awake               Open the panel and keep displays awake
   lumadesk list [--json]         List connected displays
   lumadesk modes ID              List all modes, including HiDPI and refresh rates

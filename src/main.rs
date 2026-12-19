@@ -6,6 +6,7 @@ mod display;
 mod engine;
 mod i18n;
 mod profiles;
+mod sleep;
 
 use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
@@ -57,6 +58,7 @@ fn main() {
     let (page, launch) = match args.first().map(String::as_str) {
         Some("--arrange") => ("arrange", &args[1..]),
         Some("--settings") => ("settings", &args[1..]),
+        Some("--sleep-timer") => ("sleep", &args[1..]),
         Some("--menu") => ("device", &args[1..]),
         _ => ("device", &args[..]),
     };

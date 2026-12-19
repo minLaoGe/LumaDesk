@@ -87,9 +87,9 @@ function mockDesk() {
     3: { errors: {} },
   };
   const library = { presets: {}, favorites: { 'mock-2': [samsung.modes[3].key] } };
-  const settings = { awake: false, hotkeys: false, language: 'system', locale: 'zh-Hans' };
+  const settings = { awake: false, hotkeys: false, language: 'system', locale: 'zh-Hans', sleep: null, sleepRevision: 0 };
   const calls = [];
-  const mock = { calls, samsung, internal, displays, suspended, values, library, fail: {}, issues: [] };
+  const mock = { calls, samsung, internal, displays, suspended, values, library, settings, fail: {}, issues: [] };
   const status = () => ({ remaining: mock.trial ? 15000 : null });
   const targeted = new Set([
     'select',
@@ -155,7 +155,43 @@ function mockDesk() {
         settings.locale = value === 'system' ? mock.systemLocale || 'zh-Hans' : value;
         return settings;
       case 'settings':
-        return settings;
+        return { ...settings };
+      case 'scheduleSleep': {
+        assert.equal(p.replaceId, settings.sleep?.id, 'must target the active timer on replacement');
+        assert.ok(['countdown', 'once', 'daily'].includes(p.mode));
+        const pad = (n) => String(n).padStart(2, '0');
+        const now = new Date();
+        const when = new Date(now);
+        if (p.mode === 'countdown') {
+          assert.ok(Number.isInteger(p.minutes) && p.minutes >= 1 && p.minutes <= 1440);
+          when.setTime(now.getTime() + p.minutes * 60000);
+        } else {
+          assert.match(p.time, /^([01]\d|2[0-3]):[0-5]\d$/);
+          if (p.mode === 'once') when.setTime(new Date(p.date + 'T' + p.time).getTime());
+          else {
+            assert.ok(!p.date);
+            const [hour, minute] = p.time.split(':').map(Number);
+            when.setHours(hour, minute, 0, 0);
+            if (when <= now) when.setDate(now.getDate() + 1);
+          }
+          assert.ok(when > now);
+        }
+        settings.sleep = {
+          id: 'sleep-' + ++settings.sleepRevision,
+          mode: p.mode,
+          minutes: p.minutes,
+          date: [when.getFullYear(), pad(when.getMonth() + 1), pad(when.getDate())].join('-'),
+          time: [pad(when.getHours()), pad(when.getMinutes())].join(':'),
+          at: when.getTime(),
+        };
+        return { ...settings };
+      }
+      case 'cancelSleep':
+        assert.ok(settings.sleep);
+        assert.equal(id, settings.sleep.id);
+        settings.sleep = null;
+        settings.sleepRevision++;
+        return { ...settings };
       case 'awake':
       case 'hotkeys':
         settings[op] = value;
@@ -289,6 +325,8 @@ function mockDesk() {
         'awake',
         'hotkeys',
         'settings',
+        'scheduleSleep',
+        'cancelSleep',
         'language',
         'ready',
         'pip',
@@ -306,7 +344,7 @@ function mockDesk() {
   return mock;
 }
 
-async function run(browser, languages = false) {
+async function run(browser, languages = false, sleep = false) {
   const mock = mockDesk();
   const context = await browser.newContext({
     viewport: { width: 890, height: 850 },
@@ -325,7 +363,7 @@ async function run(browser, languages = false) {
   await page.evaluate(() => {
     window.webkit = { messageHandlers: { desk: { postMessage: window.mockPostMessage } } };
   });
-  await page.setContent(html);
+  await page.setContent(sleep ? html.replace('/*START*/', 'sleep') : html);
 
   const el = (sel) => page.locator(sel);
   const button = (a, v) => el('[data-a="' + a + '"]' + (v == null ? '' : '[data-v="' + v + '"]'));
@@ -494,6 +532,130 @@ async function run(browser, languages = false) {
   };
 
   try {
+    if (sleep) {
+      await page.setViewportSize({ width: 890, height: 650 });
+      const schedule = button('schedule-sleep');
+      const cancel = button('cancel-sleep');
+      const input = el('#sleepMinutes');
+      const expectLayout = async () => {
+        const issues = await page.evaluate(() =>
+          [...document.querySelectorAll('main, aside, .sleep-inputs, button, #sleepPage')].filter(
+            (e) => e.offsetWidth && (e.scrollWidth > e.clientWidth + 1 ||
+              e.getBoundingClientRect().bottom > innerHeight + 1),
+          ).map((e) => e.id || e.dataset.a || e.className || e.tagName));
+        assert.deepEqual(issues, []);
+      };
+      await visible('#sleepPage');
+      await text('h1', /睡眠定时/);
+      await expectLayout();
+      assert.ok(await cancel.isHidden());
+      assert.equal(count('scheduleSleep'), 0);
+      await equals('#sleepMinutes', 30);
+      await screenshot('mock-sleep.png');
+      for (const n of [15, 30, 60, 120]) {
+        await click('sleep-preset', n);
+        await equals('#sleepMinutes', n);
+        assert.equal(await button('sleep-preset', n).getAttribute('aria-pressed'), 'true');
+      }
+      for (const n of ['', '0', '1.5', '-1', '1441']) {
+        await input.fill(n);
+        assert.ok(await schedule.isDisabled());
+      }
+      for (const n of ['1', '1440', '46']) {
+        await input.fill(n);
+        assert.ok(await schedule.isEnabled());
+      }
+      await rescan();
+      await equals('#sleepMinutes', 46);
+      assert.ok(await input.evaluate((e) => document.activeElement === e));
+      await click('settings');
+      await openFromMenu({ page: 'sleep' });
+      await equals('#sleepMinutes', 46);
+      assert.equal(count('scheduleSleep'), 0);
+      passed('睡眠定时入口、预设和自定义分钟数校验，刷新或切换页面保留输入');
+      await holdReply('scheduleSleep', async () => {
+        await schedule.click();
+        assert.ok(await schedule.isDisabled());
+        await schedule.evaluate((b) => b.click());
+      });
+      await visible('[data-a=cancel-sleep]:enabled');
+      await visible('#sleepIndicator');
+      assert.deepEqual(last('scheduleSleep'), { op: 'scheduleSleep', mode: 'countdown', minutes: 46 });
+      assert.equal(count('scheduleSleep'), 1);
+      const first = { ...mock.settings };
+      const firstTick = await el('#sleepClock').innerText();
+      assert.match(firstTick, /^00:4[56]:\d\d$/);
+      await page.waitForFunction((value) => document.querySelector('#sleepClock').innerText !== value, firstTick);
+      await screenshot('mock-sleep-active.png');
+      await click('sleep-mode', 'once');
+      await el('#sleepDate').fill('2020-01-01');
+      assert.ok(await schedule.isDisabled());
+      const future = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+      await el('#sleepDate').fill(future);
+      await el('#sleepTime').fill('22:35');
+      await text('[data-a=schedule-sleep]', /替换/);
+      await schedule.click();
+      await text('#sleepDetail', /22:35/);
+      assert.deepEqual(last('scheduleSleep'), {
+        op: 'scheduleSleep', mode: 'once', date: future, time: '22:35', replaceId: first.sleep.id,
+      });
+      await page.evaluate((prefs) => window.sleepTimerChanged(prefs), first);
+      await text('#sleepDetail', /22:35/);
+      passed('倒计时逐秒更新，拒绝重复提交、过去的时间和过期回执，指定时间可替换当前任务');
+      const once = mock.settings.sleep;
+      await click('sleep-mode', 'daily');
+      await el('#sleepTime').fill('23:00');
+      await hidden('#sleepDate');
+      await schedule.click();
+      await text('#sleepDetail', /每天/);
+      assert.deepEqual(last('scheduleSleep'), {
+        op: 'scheduleSleep', mode: 'daily', time: '23:00', replaceId: once.id,
+      });
+      const daily = mock.settings.sleep;
+      await click('settings');
+      await el('#language').selectOption('en');
+      await visible('html[lang=en] #language:enabled');
+      await click('sleep');
+      await text('#sleepDetail', /Daily/);
+      await text('h1', /Sleep timer/);
+      await screenshot('mock-sleep-en.png');
+      await page.setViewportSize({ width: 780, height: 525 });
+      await page.emulateMedia({ colorScheme: 'dark' });
+      for (const mode of ['daily', 'countdown', 'once']) {
+        await click('sleep-mode', mode);
+        await expectLayout();
+        assert.doesNotMatch(await el('main').innerText(), /\p{Script=Han}/u);
+      }
+      await screenshot('mock-sleep-dark-en.png');
+      mock.fail.cancelSleep = 'Cancel failed';
+      await cancel.click();
+      await visible('#toast.show:has-text("Cancel failed")');
+      assert.equal(mock.settings.sleep.id, daily.id);
+      delete mock.fail.cancelSleep;
+      await cancel.click();
+      await hidden('#sleepIndicator');
+      assert.deepEqual(last('cancelSleep'), { op: 'cancelSleep', id: daily.id });
+      assert.ok(await cancel.isHidden());
+      passed('每天定时、最小窗口英文深色布局、取消失败重试和目标任务核对');
+      await click('sleep-mode', 'countdown');
+      await input.fill('83');
+      // A native notification can arrive while the list and an older settings snapshot are in flight.
+      await holdReply('list', async () => {
+        await page.evaluate(() => { void window.rescan(); });
+        mock.settings.sleep = daily;
+        mock.settings.sleepRevision++;
+        await page.evaluate((prefs) => window.sleepTimerChanged(prefs), mock.settings);
+      });
+      await visible('#sleepIndicator');
+      await text('#sleepDetail', /Daily/);
+      await equals('#sleepMinutes', 83);
+      await cancel.click();
+      await hidden('[data-a=cancel-sleep]');
+      assert.equal(writesToScreens(), 0);
+      assert.equal(count('awake'), 0);
+      passed('菜单栏与主窗口实时同步，旧刷新不覆盖新任务，不写入屏幕或常亮设置');
+      return;
+    }
     await visible('#adj-brightness');
     assert.equal(count('ready'), 1);
     assert.equal(await button('device').count(), 2);
@@ -1223,8 +1385,11 @@ async function run(browser, languages = false) {
   fs.mkdirSync(output, { recursive: true });
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   try {
-    if (!process.env.LUMADESK_LANGUAGE_TEST_ONLY) await run(browser);
-    await run(browser, true);
+    if (!process.env.LUMADESK_SLEEP_TEST_ONLY) {
+      if (!process.env.LUMADESK_LANGUAGE_TEST_ONLY) await run(browser);
+      await run(browser, true);
+    }
+    if (!process.env.LUMADESK_LANGUAGE_TEST_ONLY) await run(browser, false, true);
   } finally {
     await browser.close();
   }

@@ -1,4 +1,6 @@
 #import "../native/shell.m"
+#import "../native/sleep_timer.m"
+int ld_sleep_mac(void) { abort(); }
 void ld_set_english(int english) {}
 char *ld_request(const char *input) { abort(); }
 void ld_free(char *s) { abort(); }

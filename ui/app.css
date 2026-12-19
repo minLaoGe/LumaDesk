@@ -1035,3 +1035,124 @@ html:lang(en) .role-field {
 html:lang(en) #query {
   width: 180px;
 }
+
+/* Sleep scheduling shares the main window palette while keeping its form
+   independent from display selection and rearrangement. */
+#sleepPage {
+  padding-top: 23px;
+  max-width: 740px;
+}
+#sleepPage [hidden] {
+  display: none;
+}
+.sleep-heading {
+  min-height: 34px;
+  margin-bottom: 16px;
+}
+.sleep-hero {
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+  color: #effffa;
+  background: linear-gradient(160deg, #102e46 15%, #185469 62%, #59a899);
+}
+.sleep-scene {
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 100%;
+  width: 64%;
+  -webkit-mask-image: linear-gradient(90deg, transparent, black 34%);
+  mask-image: linear-gradient(90deg, transparent, black 34%);
+}
+.sleep-summary {
+  position: relative;
+  padding: 22px 26px;
+  font-size: 13px;
+  color: #c7e7e5;
+  font-weight: 500;
+}
+#sleepClock {
+  font-weight: 550;
+  font-size: clamp(38px, 5vw, 50px);
+  letter-spacing: -1px;
+  line-height: 1.24;
+  margin: 5px 0;
+  color: white;
+}
+.sleep-config {
+  margin: 16px 0 12px;
+  padding: 17px 18px 0;
+  font-size: 13px;
+  min-inline-size: 0;
+}
+.sleep-config .segment button {
+  flex: 1;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.sleep-config > .sleep-inputs {
+  border: none;
+  min-height: 81px;
+  gap: 22px;
+}
+.sleep-inputs .flex {
+  gap: 7px;
+}
+.sleep-inputs .on {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--select);
+  font-weight: 550;
+}
+#sleepMinutes {
+  width: 84px;
+  text-align: center;
+}
+#sleepTime {
+  min-width: 115px;
+}
+.sleep-apply {
+  min-height: 64px;
+  padding-block: 10px;
+}
+.sleep-apply .btn {
+  min-width: 115px;
+  flex-shrink: 0;
+  padding: 7px 16px;
+}
+#sleepPlan:not(.danger) {
+  font-size: 13px;
+  color: var(--ink);
+}
+.sleep-note {
+  display: flex;
+  align-items: flex-start;
+  color: var(--sub);
+  gap: 7px;
+  padding-inline: 3px;
+}
+.sleep-note svg {
+  margin-top: 2px;
+}
+@media (max-height: 570px) {
+  aside {
+    gap: 2px;
+    padding-block: 12px;
+  }
+  .nav {
+    padding-block: 7px;
+  }
+  aside hr {
+    margin-block: 8px;
+  }
+  #sleepPage {
+    padding-top: 16px;
+  }
+  .sleep-heading {
+    margin-bottom: 12px;
+  }
+  .sleep-summary {
+    padding-block: 15px;
+  }
+}

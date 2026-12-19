@@ -9,7 +9,8 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut archive = Command::new("ar");
     archive.arg("rcs").arg(out.join("libshell.a"));
-    for file in ["shell", "virtual", "pip"] {
+    println!("cargo:rerun-if-changed=native/sleep_timer.h");
+    for file in ["shell", "virtual", "pip", "sleep_timer"] {
         let src = format!("native/{file}.m");
         println!("cargo:rerun-if-changed={src}");
         let obj = out.join(format!("{file}.o"));

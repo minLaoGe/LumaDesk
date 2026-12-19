@@ -37,7 +37,7 @@ function mockDesk() {
     1: { brightness: 62, errors: {} },
     2: { brightness: 73, contrast: 75, volume: 34, mute: 2, input: 17, errors: {} },
   };
-  const prefs = { awake: false, hotkeys: false };
+  const prefs = { awake: false, hotkeys: false, sleepRevision: 0, sleep: null };
   const trial = { remaining: null, notice: null };
   let sync = false;
   const calls = [];
@@ -50,6 +50,7 @@ function mockDesk() {
   ]);
   const native = new Set([
     'size', 'ready', 'settings', 'hotkeys', 'awake', 'navigate', 'quitMenu', 'closeMenu', 'pip',
+    'scheduleSleep', 'cancelSleep',
   ]);
   function makeMain(d) {
     const { x, y } = d;
@@ -96,7 +97,23 @@ function mockDesk() {
           sync, trial,
           library: { presets: {}, favorites: {} }, warning: null,
         };
-      case 'settings': return prefs;
+      case 'settings': return { ...prefs };
+      case 'scheduleSleep': {
+        assert.equal(prefs.sleep, null, 'quick preset overwrote an existing timer');
+        assert.equal(p.mode, 'countdown');
+        assert.ok([15, 30, 60, 120].includes(p.minutes));
+        const due = new Date(Date.now() + p.minutes * 60000);
+        prefs.sleep = {
+          id: 'mock-' + ++prefs.sleepRevision, mode: p.mode, minutes: p.minutes, at: due.getTime(),
+          date: due.toLocaleDateString('sv-SE'), time: due.toTimeString().slice(0, 5),
+        };
+        return { ...prefs };
+      }
+      case 'cancelSleep':
+        assert.ok(prefs.sleep && prefs.sleep.id === p.id, 'cancelled an obsolete timer');
+        prefs.sleep = null;
+        ++prefs.sleepRevision;
+        return { ...prefs };
       case 'sync':
         assert.equal(typeof value, 'boolean');
         sync = value;
@@ -114,7 +131,7 @@ function mockDesk() {
         prefs[op] = value;
         return prefs;
       case 'navigate':
-        assert.ok(['light', 'modes', 'sound', 'info', 'arrange', 'settings', 'virtual'].includes(p.page));
+        assert.ok(['light', 'modes', 'sound', 'info', 'arrange', 'settings', 'virtual', 'sleep'].includes(p.page));
         return null;
       case 'inspect': return controls[id];
       case 'hardware':
@@ -400,12 +417,132 @@ async function run(browser) {
     assert.equal(await action('expand', internal).getAttribute('aria-expanded'), 'false');
     assert.ok(!(await slider(internal, 'brightness').isVisible()));
     assert.ok(!(await slider(external, 'contrast').isVisible()));
-    for (const name of ['map', 'awake', 'refresh', 'settings', 'quit']) {
+    for (const name of ['map', 'awake', 'sleep', 'refresh', 'settings', 'quit']) {
       await action(name).waitFor();
     }
     await checkMain(external, true);
     assert.equal(count('hardware') + powerCalls().length, 0);
     await screenshot('light');
+
+    const presets = action('sleep-preset');
+    const preset = (m) => page.locator('[data-a=sleep-preset][data-minutes="' + m + '"]');
+    const clock = page.locator('#sleep-remaining');
+    const sleepDetail = page.locator('.sleep-detail');
+    const notifySleep = (settings) => page.evaluate((s) => window.sleepTimerChanged(s), settings);
+    await action('sleep').click();
+    assert.deepEqual(await presets.allTextContents(), ['15 分钟', '30 分钟', '1 小时', '2 小时']);
+    assert.match(await sleepDetail.innerText(), /Mac 睡眠/);
+    await screenshot('light', 'sleep');
+    const goSleep = await sent('navigate', () => action('sleep-settings').click());
+    assert.deepEqual(goSleep, { op: 'navigate', page: 'sleep' });
+    assert.equal(count('scheduleSleep'), 0, 'navigation started a countdown');
+    for (const minutes of [15, 30, 60, 120]) {
+      const release = desk.hold('scheduleSleep');
+      try {
+        const payload = await sent('scheduleSleep', () => preset(minutes).click());
+        assert.deepEqual(payload, { op: 'scheduleSleep', mode: 'countdown', minutes });
+        assert.ok(await preset(15).isDisabled());
+        assert.ok(await action('sleep-settings').isDisabled());
+      } finally {
+        release();
+      }
+      await clock.waitFor();
+      assert.equal(await presets.count(), 0);
+      assert.ok((await sleepDetail.innerText()).includes(desk.prefs.sleep.time));
+      if (minutes === 30) {
+        await screenshot('light', 'sleep-active');
+        await action('sleep').click();
+        await sleepDetail.waitFor({ state: 'hidden' });
+        const height = Math.ceil((await page.locator('#popup').boundingBox()).height);
+        await eventually(() => last('size')?.height === height, 'drawer resize still in flight');
+        const now = await clock.innerText();
+        assert.match(now, /^00:(30:00|29:\d\d)$/);
+        const before = calls.length;
+        const button = await action('sleep').elementHandle();
+        await eventually(async () => (await clock.innerText()) !== now, 'sleep clock did not tick');
+        assert.equal(calls.length, before, 'clock ticks should not poll the bridge');
+        assert.ok(await button.evaluate((b) => b.isConnected), 'clock rebuilt the tools');
+        await action('sleep').click();
+        await reload();
+        await clock.waitFor();
+      }
+      const { id } = desk.prefs.sleep;
+      const cancel = await sent('cancelSleep', () => action('sleep-cancel').click());
+      assert.deepEqual(cancel, { op: 'cancelSleep', id });
+      await preset(15).waitFor();
+      assert.equal(await clock.count(), 0);
+      if (minutes === 15) {
+        // The second click on Cancel now lands on a preset in the same spot.
+        await preset(60).dispatchEvent('click', { detail: 2 });
+        assert.ok(await preset(15).isEnabled());
+        assert.equal(count('scheduleSleep'), 1);
+      }
+    }
+    assert.equal(count('awake') + count('hardware') + powerCalls().length, 0);
+    passed('睡眠定时四个倒计时预设、逐秒更新、取消与自定义页面跳转，独立于常亮和屏幕开关');
+
+    const pending = desk.hold('list');
+    const snapshots = count('settings');
+    const reloading = reload();
+    try {
+      await eventually(() => count('settings') > snapshots, 'expected settings snapshot');
+      ++desk.prefs.sleepRevision;
+      desk.prefs.sleep = { id: 'daily', mode: 'daily', time: '23:30', at: Date.now() + 500000 };
+      await notifySleep(desk.prefs);
+    } finally {
+      pending();
+    }
+    await reloading;
+    assert.match(await sleepDetail.innerText(), /每天 23:30/);
+    const oldSettings = { ...desk.prefs };
+    const oldCancel = desk.hold('cancelSleep');
+    try {
+      await sent('cancelSleep', () => action('sleep-cancel').click());
+      assert.ok(await action('sleep-cancel').isDisabled());
+      ++desk.prefs.sleepRevision;
+      desk.prefs.sleep = {
+        id: 'once', mode: 'once', date: '2030-01-01', time: '21:45', at: Date.now() + 172800000,
+      };
+      await notifySleep(desk.prefs);
+    } finally {
+      oldCancel();
+    }
+    await eventually(() => action('sleep-cancel').isEnabled(), 'cancel lock stuck');
+    await notifySleep(oldSettings);
+    assert.match(await sleepDetail.innerText(), /2030-01-01 21:45/);
+    assert.equal(await presets.count(), 0);
+    await checkWidth();
+    desk.fail.cancelSleep = '模拟取消失败';
+    await sent('cancelSleep', () => action('sleep-cancel').click());
+    await status(desk.fail.cancelSleep);
+    assert.ok(await action('sleep-cancel').isEnabled());
+    assert.equal(await presets.count(), 0);
+    delete desk.fail.cancelSleep;
+    await sent('cancelSleep', () => action('sleep-cancel').click());
+    await preset(30).waitFor();
+    desk.fail.scheduleSleep = '模拟计划失败';
+    await sent('scheduleSleep', () => preset(30).click());
+    await status(desk.fail.scheduleSleep);
+    assert.ok(await preset(30).isEnabled());
+    assert.equal(await clock.count(), 0);
+    delete desk.fail.scheduleSleep;
+    Object.assign(desk.prefs, { locale: 'en' });
+    await reload();
+    assert.equal(await action('sleep').innerText(), 'Sleep timer');
+    assert.match(await sleepDetail.innerText(), /Put Mac to sleep/);
+    await screenshot('dark', 'sleep-en');
+    await sent('scheduleSleep', () => preset(60).click());
+    await action('sleep-cancel').waitFor();
+    assert.equal(await action('sleep-cancel').innerText(), 'Cancel timer');
+    assert.doesNotMatch(await page.locator('#sleep-control').innerHTML(), /\p{Script=Han}/u);
+    await screenshot('dark', 'sleep-active-en');
+    await sent('cancelSleep', () => action('sleep-cancel').click());
+    await preset(15).waitFor();
+    await action('sleep').click();
+    delete desk.prefs.locale;
+    await reload();
+    passed('睡眠状态推送、陈旧回执防护、跨窗口替换、失败回退与双语明暗布局');
+
     await action('map').click();
     await page.locator('#diagram').waitFor();
     const mapHeight = await screenshot('light', 'test-map');

@@ -4,9 +4,17 @@
    -framework AppKit -framework WebKit -framework CoreGraphics -framework Carbon \
    -framework IOKit -framework QuartzCore -o /tmp/ld-menu-smoke
  /tmp/ld-menu-smoke
+ /tmp/ld-menu-smoke --timer-test
  Uses a temporary status item and a real WKWebView. No Rust engine or screen capture.
  */
 #import "../native/shell.m"
+#import "../native/sleep_timer.m"
+static int sleepRequests;
+static NSDate *fakeNow;
+int ld_sleep_mac(void) {
+    sleepRequests++;
+    return 0;
+}
 #include <stdatomic.h>
 static BOOL engineEnglish;
 static NSString *testDomain;
@@ -134,7 +142,8 @@ static enum {
     Launch, Open, Closed, Reopen, Collapse, Expand, Expanded,
     DisableBuiltin, RestoreBuiltin, RequestMainOff, WaitForConfirmation, ConfirmMainOff,
     RestoreExternal, CheckRestored,
-    Settings, Routed, CheckEnglish, EnglishMenu, CheckChinese, Done
+    Settings, Routed, CheckEnglish, EnglishMenu, CheckChinese,
+    TimerMenu, TimerPage, TimerCancel, TimerStart, TimerActive, TimerComplete, Done
 } phase;
 static CGFloat collapsed;
 static NSInteger stable;
@@ -195,7 +204,8 @@ static void poll(void) {
     }
     if (phase >= DisableBuiltin && phase <= CheckRestored && desk.window.visible)
         fail(@"Display switching opened the hidden main window");
-    BOOL main = phase == Launch || phase == Routed || phase == CheckEnglish || phase == CheckChinese;
+    BOOL main = phase == Launch || phase == Routed || phase == CheckEnglish || phase == CheckChinese ||
+                (phase >= TimerPage && phase <= TimerComplete);
     WKWebView *web = main ? desk.web : desk.menuWeb;
     if (!web || web.loading || (!main && !desk.popover.shown)) {
         later();
@@ -205,6 +215,28 @@ static void poll(void) {
     switch (phase) {
     case Launch:
         js = @"typeof window.openFromMenu === 'function' && !!document.querySelector('#adj-brightness')";
+        break;
+    case TimerMenu:
+        js = @"(()=>{const q=s=>document.querySelector(s);if(!q('[data-a=sleep]'))return false;"
+              "if(!q('[data-a=sleep-preset]'))q('[data-a=sleep]').click();"
+              "q('[data-a=sleep-preset][data-minutes=\"15\"]').click();return true})()";
+        break;
+    case TimerPage:
+        js = @"!!document.querySelector('#sleepClock') && !document.querySelector('[data-a=cancel-sleep]').hidden";
+        break;
+    case TimerCancel:
+        js = @"document.querySelector('[data-a=cancel-sleep]').hidden === true";
+        break;
+    case TimerStart:
+        js = @"(()=>{const q=s=>document.querySelector(s);"
+              "q('[data-a=sleep-preset][data-v=\"30\"]').click();"
+              "q('[data-a=schedule-sleep]').click();return true})()";
+        break;
+    case TimerActive:
+        js = @"!document.querySelector('[data-a=cancel-sleep]').hidden";
+        break;
+    case TimerComplete:
+        js = @"document.querySelector('[data-a=cancel-sleep]').hidden";
         break;
     case Open:
     case Reopen:
@@ -308,9 +340,76 @@ static void poll(void) {
                   [desk.item.button performClick:nil];
                   break;
               case Open:
+                  if (fakeNow) {
+                      phase = TimerMenu;
+                      break;
+                  }
                   phase = Closed;
                   [desk.item.button performClick:nil];
                   break;
+              case TimerMenu:
+                  phase = TimerPage;
+                  [desk openSleepTimer:nil];
+                  break;
+              case TimerPage:
+                  if (![desk.sleepTimer.state[@"sleep"][@"minutes"] isEqual:@15] ||
+                      desk.cancelTimerOption.hidden)
+                      fail(@"Preset did not reach timer and quick menu");
+                  [desk cancelSleepTimer:desk.cancelTimerOption];
+                  phase = TimerCancel;
+                  break;
+              case TimerCancel:
+                  if (!desk.cancelTimerOption.hidden || sleepRequests)
+                      fail(@"Could not cancel from quick menu");
+                  phase = TimerStart;
+                  break;
+              case TimerStart:
+                  phase = TimerActive;
+                  break;
+              case TimerActive: {
+                  if (![desk.sleepTimer.state[@"sleep"][@"minutes"] isEqual:@30])
+                      fail(@"Main window did not set 30 minutes");
+                  [desk.window orderOut:nil];
+                  fakeNow = [fakeNow dateByAddingTimeInterval:1770];
+                  [desk.sleepTimer tick];
+                  if (!desk.sleepWarning.visible ||
+                      ![desk.sleepWarningTitle.stringValue containsString:@"30"])
+                      fail(@"No native warning with the window hidden");
+                  NSButton *cancel = (NSButton *)desk.sleepWarning.contentView.subviews.lastObject;
+                  [cancel performClick:nil];
+                  if (sleepRequests || desk.sleepWarning || !desk.cancelTimerOption.hidden)
+                      fail(@"Warning cancellation failed");
+                  if ([desk.sleepTimer schedule:@{@"mode" : @"daily", @"time" : @"21:30"}])
+                      fail(@"Cannot create mock daily timer");
+                  NSDictionary *daily = desk.sleepTimer.state[@"sleep"];
+                  fakeNow = [NSDate dateWithTimeIntervalSince1970:[daily[@"at"] doubleValue] / 1000.0 - 30];
+                  [desk.sleepTimer tick];
+                  NSButton *skip = (NSButton *)desk.sleepWarning.contentView.subviews.lastObject;
+                  if (!desk.sleepWarning.visible || skip.action != @selector(skipSleepToday:))
+                      fail(@"Missing daily skip action");
+                  [skip performClick:nil];
+                  NSDictionary *next = desk.sleepTimer.state[@"sleep"];
+                  if (sleepRequests || desk.sleepWarning || desk.cancelTimerOption.hidden ||
+                      ![next[@"skipDate"] isEqual:daily[@"date"]] || [next[@"date"] isEqual:daily[@"date"]])
+                      fail(@"Daily skip failed");
+                  [desk cancelSleepTimer:desk.cancelTimerOption];
+                  if ([desk.sleepTimer schedule:@{@"mode" : @"countdown", @"minutes" : @1}])
+                      fail(@"Cannot create final mock timer");
+                  fakeNow = [fakeNow dateByAddingTimeInterval:60];
+                  [desk.sleepTimer tick];
+                  [desk.sleepTimer tick];
+                  if (sleepRequests != 1 || !desk.cancelTimerOption.hidden)
+                      fail(@"Wrong number of system sleep requests");
+                  [desk showPanel];
+                  phase = TimerComplete;
+                  break;
+              }
+              case TimerComplete:
+                  puts("Timer popover, quick menu, hidden window, warning, cancel, skip and one simulated "
+                       "sleep passed.");
+                  phase = Done;
+                  [NSApp terminate:nil];
+                  return;
               case Reopen:
                   phase = Collapse;
                   break;
@@ -429,6 +528,13 @@ int main(void) {
         languageDefaults = [[NSUserDefaults alloc] initWithSuiteName:testDomain];
         atexit(clearTestDefaults);
         [languageDefaults setObject:@"zh-Hans" forKey:@"InterfaceLanguage"];
+        if ([NSProcessInfo.processInfo.arguments containsObject:@"--timer-test"]) {
+            fakeNow = NSDate.date;
+            desk.sleepTimer = [[LDSleepTimer alloc] initWithDefaults:languageDefaults
+                                                               clock:^NSDate * {
+                                                                   return fakeNow;
+                                                               }];
+        }
         ld_init_language(0);
         NSString *layout = fixture(@"ui/layout.js");
         desk.menuPage = [fixture(@"ui/menu.html") stringByReplacingOccurrencesOfString:@"/*LAYOUT*/"

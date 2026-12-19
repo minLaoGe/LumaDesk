@@ -2,7 +2,9 @@
 #import <WebKit/WebKit.h>
 #import <Carbon/Carbon.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import "sleep_timer.h"
 
+extern int ld_sleep_mac(void);
 extern char *ld_request(const char *);
 extern void ld_free(char *);
 extern void ld_pip(void);
@@ -99,6 +101,12 @@ static const CGFloat menuWidth = 282;
 @property(strong) dispatch_queue_t queue;
 @property(assign) BOOL hasHotkeys, quitting;
 @property(assign) IOPMAssertionID sleepAssertion;
+@property(strong) LDSleepTimer *sleepTimer;
+@property(strong) NSMenuItem *timerOption, *cancelTimerOption;
+@property(strong) NSPanel *sleepWarning;
+@property(strong) NSTextField *sleepWarningTitle;
+@property(strong) id sleepActivity;
+@property(assign) BOOL resumeAwake;
 - (void)refreshNow;
 - (void)runPower:(NSDictionary *)request fromMenu:(BOOL)fromMenu reply:(void (^)(id, NSString *))reply;
 @end
@@ -236,6 +244,194 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
 }
 - (void)sleepToggle:(id)sender {
     [self.web evaluateJavaScript:@"window.toggleSystem?.('awake')" completionHandler:nil];
+}
+- (NSDictionary *)preferences {
+    NSMutableDictionary *prefs = [@{
+        @"hotkeys" : @(self.hasHotkeys),
+        @"awake" : @(self.sleepAssertion != 0 || self.resumeAwake),
+        @"language" : languageChoice,
+        @"locale" : LDText(@"zh-Hans", @"en")
+    } mutableCopy];
+    [prefs
+        addEntriesFromDictionary:self.sleepTimer.state ?: @{@"sleep" : NSNull.null, @"sleepRevision" : @0}];
+    return prefs;
+}
+- (void)openSleepTimer:(id)sender {
+    [self navigate:@{@"page" : @"sleep"}];
+}
+- (void)cancelSleepTimer:(id)sender {
+    NSString *identifier = [sender isKindOfClass:NSButton.class]
+                               ? [(NSButton *)sender cell].representedObject
+                               : [sender representedObject];
+    NSString *reason = [self.sleepTimer cancel:identifier];
+    if (reason)
+        [self showHUD:@{@"ok" : @NO, @"error" : reason} key:@"sleep"];
+}
+- (void)refreshTimerMenu {
+    id plan = self.sleepTimer.state[@"sleep"];
+    BOOL active = [plan isKindOfClass:NSDictionary.class];
+    NSString *title = LDText(@"睡眠定时…", @"Sleep timer…");
+    if (active) {
+        NSString *when = [plan[@"mode"] isEqual:@"daily"] ? LDText(@"每天", @"Daily") : plan[@"date"];
+        title = [NSString
+            stringWithFormat:LDText(@"睡眠定时 · %@ %@…", @"Sleep timer · %@ %@…"), when, plan[@"time"]];
+    }
+    self.timerOption.title = title;
+    self.cancelTimerOption.hidden = !active;
+    self.cancelTimerOption.representedObject = active ? plan[@"id"] : nil;
+    if (active && !self.sleepActivity)
+        self.sleepActivity = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                              reason:@"LumaDesk sleep timer"];
+    if (!active && self.sleepActivity) {
+        [NSProcessInfo.processInfo endActivity:self.sleepActivity];
+        self.sleepActivity = nil;
+    }
+}
+- (void)sendSleepPreferences {
+    NSDictionary *args = @{@"prefs" : self.preferences};
+    for (WKWebView *view in self.menuWeb ? @[ self.web, self.menuWeb ] : @[ self.web ]) {
+        [view callAsyncJavaScript:@"window.sleepTimerChanged?.(prefs)"
+                        arguments:args
+                          inFrame:nil
+                   inContentWorld:WKContentWorld.pageWorld
+                completionHandler:nil];
+    }
+}
+- (void)hideSleepWarning {
+    [self.sleepWarning orderOut:nil];
+    self.sleepWarning = nil;
+    self.sleepWarningTitle = nil;
+}
+- (void)showSleepWarning:(NSInteger)seconds {
+    if (self.quitting || !NSScreen.screens.count)
+        return;
+    if (!self.sleepWarning) {
+        NSPanel *panel = [[NSPanel alloc]
+            initWithContentRect:NSMakeRect(0, 0, 388, 108)
+                      styleMask:NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskTitled |
+                                NSWindowStyleMaskFullSizeContentView
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        self.sleepWarning = panel;
+        panel.title = LDText(@"LumaDesk 睡眠定时", @"LumaDesk sleep timer");
+        panel.titleVisibility = NSWindowTitleHidden;
+        panel.titlebarAppearsTransparent = YES;
+        panel.level = NSStatusWindowLevel;
+        panel.movableByWindowBackground = YES;
+        panel.hidesOnDeactivate = NO;
+        panel.collectionBehavior =
+            NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(18, 56, 30, 30)];
+        icon.image = [NSImage imageWithSystemSymbolName:@"moon.zzz.fill" accessibilityDescription:nil];
+        icon.symbolConfiguration =
+            [NSImageSymbolConfiguration configurationWithPointSize:22 weight:NSFontWeightMedium];
+        icon.contentTintColor = NSColor.systemTealColor;
+        [panel.contentView addSubview:icon];
+        self.sleepWarningTitle = [NSTextField labelWithString:@""];
+        self.sleepWarningTitle.font = [NSFont monospacedDigitSystemFontOfSize:15
+                                                                       weight:NSFontWeightSemibold];
+        self.sleepWarningTitle.frame = NSMakeRect(58, 60, 320, 22);
+        [panel.contentView addSubview:self.sleepWarningTitle];
+        NSDictionary *plan = self.sleepTimer.state[@"sleep"];
+        BOOL daily = [plan[@"mode"] isEqual:@"daily"];
+        NSButton *cancel = [NSButton buttonWithTitle:daily ? LDText(@"取消每天定时", @"Cancel daily timer")
+                                                           : LDText(@"取消睡眠定时", @"Cancel sleep timer")
+                                              target:self
+                                              action:@selector(cancelSleepTimer:)];
+        cancel.cell.representedObject = plan[@"id"];
+        cancel.frame = NSMakeRect(202, 12, 172, 32);
+        [panel.contentView addSubview:cancel];
+        if (daily) {
+            NSButton *skip = [NSButton buttonWithTitle:LDText(@"跳过本次", @"Skip this time")
+                                                target:self
+                                                action:@selector(skipSleepToday:)];
+            skip.cell.representedObject = plan[@"id"];
+            skip.frame = NSMakeRect(57, 12, 138, 32);
+            [panel.contentView addSubview:skip];
+        }
+        NSRect bounds = NSScreen.screens.firstObject.visibleFrame;
+        [panel setFrameOrigin:NSMakePoint(NSMaxX(bounds) - NSWidth(panel.frame) - 18,
+                                          NSMaxY(bounds) - NSHeight(panel.frame) - 16)];
+        [panel orderFrontRegardless];
+    }
+    self.sleepWarningTitle.stringValue = [NSString
+        stringWithFormat:LDText(@"Mac 将在 %ld 秒后睡眠", @"Mac will sleep in %ld seconds"), (long)seconds];
+}
+- (void)skipSleepToday:(NSButton *)sender {
+    [self.sleepTimer skipToday:sender.cell.representedObject];
+}
+- (void)restoreAwakeAfterSleep {
+    if (!self.resumeAwake || self.quitting)
+        return;
+    self.resumeAwake = NO;
+    if (![self stayAwake:YES])
+        [self showHUD:@{
+            @"ok" : @NO,
+            @"error" : LDText(@"未能恢复保持常亮。", @"Could not restore Keep Awake.")
+        }
+                  key:@"sleep"];
+    [self sendSleepPreferences];
+}
+- (void)requestTimedSleep {
+    if (self.quitting || self.snapshot.length)
+        return;
+    if (self.sleepAssertion && [self stayAwake:NO])
+        self.resumeAwake = YES;
+    int result = ld_sleep_mac();
+    if (result != 0) {
+        [self restoreAwakeAfterSleep];
+        NSString *message =
+            [NSString stringWithFormat:LDText(@"macOS 未接受睡眠请求（0x%08x）",
+                                              @"macOS rejected the sleep request (0x%08x)."),
+                                       (unsigned)result];
+        [self showHUD:@{@"ok" : @NO, @"error" : message} key:@"sleep"];
+    } else if (self.resumeAwake) {
+        // A successful request can still be vetoed before the Mac goes to sleep.
+        [self performSelector:@selector(restoreAwakeAfterSleep) withObject:nil afterDelay:15];
+    }
+}
+- (void)macWillSleep:(NSNotification *)note {
+    [self.sleepTimer willSleep];
+    [self hideSleepWarning];
+}
+- (void)macDidWake:(NSNotification *)note {
+    [self restoreAwakeAfterSleep];
+    [self.sleepTimer didWake];
+    [self refresh:note];
+}
+- (void)timeChanged:(NSNotification *)note {
+    [self.sleepTimer clockChanged];
+}
+- (void)setupSleepTimer {
+    if (!self.sleepTimer)
+        self.sleepTimer = [[LDSleepTimer alloc] initWithDefaults:languageDefaults clock:nil];
+    __weak Desk *weakSelf = self;
+    self.sleepTimer.onChange = ^{
+        [weakSelf hideSleepWarning];
+        [weakSelf refreshTimerMenu];
+        [weakSelf sendSleepPreferences];
+    };
+    self.sleepTimer.onWarning = ^(NSInteger seconds) {
+        [weakSelf showSleepWarning:seconds];
+    };
+    self.sleepTimer.onFire = ^{
+        [weakSelf requestTimedSleep];
+    };
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
+                                                       selector:@selector(macWillSleep:)
+                                                           name:NSWorkspaceWillSleepNotification
+                                                         object:nil];
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
+                                                       selector:@selector(macDidWake:)
+                                                           name:NSWorkspaceDidWakeNotification
+                                                         object:nil];
+    for (NSString *name in @[ NSSystemClockDidChangeNotification, NSSystemTimeZoneDidChangeNotification ])
+        [NSNotificationCenter.defaultCenter addObserver:self
+                                               selector:@selector(timeChanged:)
+                                                   name:name
+                                                 object:nil];
+    [self.sleepTimer tick];
 }
 - (void)showPanel {
     [NSApp activateIgnoringOtherApps:YES];
@@ -469,6 +665,10 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
     NSMenu *app = [NSMenu new];
     [[main addItemWithTitle:@"LumaDesk" action:NULL keyEquivalent:@""] setSubmenu:app];
     [app addItemWithTitle:LDText(@"设置…", @"Settings…") action:@selector(openSettings:) keyEquivalent:@","].target = self;
+    [app addItemWithTitle:LDText(@"睡眠定时…", @"Sleep timer…")
+                   action:@selector(openSleepTimer:)
+            keyEquivalent:@"2"]
+        .target = self;
     [app addItemWithTitle:LDText(@"显示控制面板", @"Show Control Panel") action:@selector(show:) keyEquivalent:@"1"].target = self;
     [app addItemWithTitle:LDText(@"重新检测显示器", @"Detect Displays") action:@selector(refresh:) keyEquivalent:@"r"].target = self;
     [app addItem:NSMenuItem.separatorItem];
@@ -520,6 +720,13 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
                                  keyEquivalent:@""];
     self.hotOption.target = self;
     self.sleepOption.target = self;
+    self.timerOption = [quick addItemWithTitle:@"" action:@selector(openSleepTimer:) keyEquivalent:@""];
+    self.timerOption.target = self;
+    self.cancelTimerOption = [quick addItemWithTitle:LDText(@"取消睡眠定时", @"Cancel sleep timer")
+                                              action:@selector(cancelSleepTimer:)
+                                       keyEquivalent:@""];
+    self.cancelTimerOption.target = self;
+    [self refreshTimerMenu];
     self.secondaryOption = [quick addItemWithTitle:LDText(@"副屏", @"Secondary Display")
                                             action:@selector(manageSecondary:)
                                      keyEquivalent:@""];
@@ -554,6 +761,7 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
     self.window.contentView = self.web;
     [self.window center];
     if (!self.snapshot.length) {
+        [self setupSleepTimer];
         [self menus];
         if ([NSProcessInfo.processInfo.arguments containsObject:@"--awake"])
             [self stayAwake:YES];
@@ -561,10 +769,6 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
                                                selector:@selector(refresh:)
                                                    name:NSApplicationDidChangeScreenParametersNotification
                                                  object:nil];
-        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
-                                                           selector:@selector(refresh:)
-                                                               name:NSWorkspaceDidWakeNotification
-                                                             object:nil];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
                                                            selector:@selector(refresh:)
                                                                name:NSWorkspaceScreensDidWakeNotification
@@ -706,7 +910,16 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
         reply(@{@"ok" : @YES}, nil);
         return;
     }
-    if ([@[ @"settings", @"awake", @"hotkeys", @"language" ] containsObject:op]) {
+    if ([@[ @"settings", @"awake", @"hotkeys", @"language", @"scheduleSleep", @"cancelSleep" ] containsObject:op]) {
+        NSString *problem = nil;
+        if ([op isEqual:@"scheduleSleep"])
+            problem = [self.sleepTimer schedule:v];
+        if ([op isEqual:@"cancelSleep"])
+            problem = [self.sleepTimer cancel:v[@"id"]];
+        if (problem) {
+            reply(nil, problem);
+            return;
+        }
         if ([op isEqual:@"language"]) {
             NSString *value = v[@"value"];
             if (fromMenu || ![value isKindOfClass:NSString.class] || !validLanguage(value)) {
@@ -720,6 +933,8 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
                 inEnglish = next;
                 ld_set_english(inEnglish);
                 [self menus];
+                [self hideSleepWarning];
+                [self.sleepTimer tick];
                 [NSNotificationCenter.defaultCenter postNotificationName:@"LDLanguageChanged" object:self];
                 [self.menuWeb evaluateJavaScript:@"window.reloadMenu?.()" completionHandler:nil];
             }
@@ -728,20 +943,13 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
             reply(nil, LDText(@"无法更改防休眠状态", @"Could not change the keep-awake setting."));
             return;
         }
+        if ([op isEqual:@"awake"])
+            self.resumeAwake = NO;
         if ([op isEqual:@"hotkeys"] && ![self setHotkeys:[v[@"value"] boolValue]]) {
             reply(nil, LDText(@"快捷键已被其他应用占用", @"Another app is using these shortcuts."));
             return;
         }
-        reply(@{
-            @"ok" : @YES,
-            @"data" : @{
-                @"hotkeys" : @(self.hasHotkeys),
-                @"awake" : @(self.sleepAssertion != 0),
-                @"language" : languageChoice,
-                @"locale" : LDText(@"zh-Hans", @"en")
-            }
-        },
-              nil);
+        reply(@{@"ok" : @YES, @"data" : self.preferences}, nil);
         return;
     }
     NSData *data = [NSJSONSerialization dataWithJSONObject:v options:0 error:nil];
@@ -807,6 +1015,12 @@ static void displayChanged(CGDirectDisplayID id, CGDisplayChangeSummaryFlags fla
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     if (!self.quitting) {
         self.quitting = YES;
+        [self.sleepTimer stop];
+        [self hideSleepWarning];
+        if (self.sleepActivity) {
+            [NSProcessInfo.processInfo endActivity:self.sleepActivity];
+            self.sleepActivity = nil;
+        }
         if (!self.snapshot.length)
             CGDisplayRemoveReconfigurationCallback(displayChanged, NULL);
         [self setHotkeys:NO];

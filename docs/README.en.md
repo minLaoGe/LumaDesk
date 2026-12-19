@@ -55,6 +55,7 @@ The result `LumaDesk-macOS-arm64.zip: OK` confirms that the file matches the pub
 | Present the same picture on two screens | Under **Tools → Extend or Mirror**, choose **Mirror**. Choose **Extend** to return to separate desktop areas. |
 | Try HiDPI or a different refresh rate | In the main window, choose a macOS mode under **Resolution & Refresh** and click **Try**. The change takes effect immediately. Confirm within 15 seconds or LumaDesk will try to restore the previous mode. |
 | Keep the displays awake | Turn on **Keep Displays Awake** under **Tools**. Turn it off or quit to release the request. System sleep preferences stay unchanged. |
+| Put your Mac to sleep on a schedule | In the menu bar, open **Tools → Sleep timer** and click a preset to start immediately. Press **⌘2** in the main window for a custom countdown, a one-time schedule, or a daily timer. You can close the window, but keep LumaDesk running. [Sleep timer guide](guide.en.md#sleep-timer) |
 
 Right-click the menu bar icon for shortcuts or Option-click for settings. With global shortcuts enabled, press ⌃⌥↑ or ⌃⌥↓ for brightness and ⌃⌥← or ⌃⌥→ for volume on supported external displays. Each press changes the value by five percentage points on the last display selected in the main window.
 

@@ -22,6 +22,10 @@ const icons = {
   pip: 'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2zM12 11h7v6h-7z',
   sun: 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
   dim: 'M21 12a9 9 0 1 1-9-9 9.2 9.2 0 0 0 9 9z',
+  sleep: 'M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10M17 3v6M14 6h6',
+  timer: 'M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0M10 2h4m-2 0v4m0 8 3-3m3-3 2-2',
+  calendar: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2M7 3v4m10-4v4M3 10h18M8 15h.2m3.8 0h.2m3.8 0h.2',
+  repeat: 'M4 11V9a3 3 0 0 1 3-3h13l-3-3m3 3-3 3M20 13v2a3 3 0 0 1-3 3H4l3 3m-3-3 3-3',
   temp: 'M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 10v7m0 0v1M18 6h2m-2 4h2',
   contrast: 'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18M12 3v18m3-17v16m3-14v12',
   volume: 'M3 9h4l5-4v14l-5-4H3zM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12',
@@ -86,7 +90,7 @@ let state = { displays: [], library: { presets: {}, favorites: {} } },
   d = null,
   hw = null;
 let tab = 'light',
-  page = ['arrange', 'settings'].includes(document.body.dataset.start)
+  page = ['arrange', 'settings', 'sleep'].includes(document.body.dataset.start)
     ? document.body.dataset.start
     : 'device',
   filter = 'all',
@@ -100,7 +104,10 @@ function tr(zh, en) {
 }
 function setSystem(prefs) {
   const oldLocale = system.locale;
-  system = prefs;
+  // A display rescan can return settings fetched before a more recent native timer update.
+  system = (prefs.sleepRevision ?? -1) < (system.sleepRevision ?? -1)
+    ? { ...prefs, sleep: system.sleep, sleepRevision: system.sleepRevision }
+    : prefs;
   document.documentElement.lang = tr('zh-Hans', 'en');
   if (oldLocale !== system.locale) {
     layoutError = powerError = roleError = '';
@@ -486,6 +493,7 @@ function renderSide() {
  <hr><div class="side-title">${tr('多屏工具', 'Display Tools')}</div>
  ${nav('arrange', tr('屏幕排列', 'Arrangement'), 'layout')}
  ${nav('pip', tr('画中画', 'Picture in Picture'), 'pip')}
+ <button data-a="sleep" class="nav ${page === 'sleep' ? 'on' : ''}">${icon('sleep')}${tr('睡眠定时', 'Sleep timer')}<i class="live" id="sleepIndicator" ${system.sleep ? '' : 'hidden'} title="${tr('已定时', 'Sleep scheduled')}"></i></button>
  <div class="grow"></div>
  <div class="nav quick">${icon('coffee', 16)}<span class="grow">${tr('保持常亮', 'Keep Awake')}</span>${toggle('awake', system.awake, tr('保持常亮', 'Keep Awake'))}</div>
  ${nav('settings', tr('设置与快捷键', 'Settings'), 'prefs')}`;
@@ -734,6 +742,195 @@ async function changeLanguage(value) {
     if (picker) picker.disabled = false;
   }
 }
+// The native scheduler owns the task. The web view keeps only an editable draft
+// and paints the remaining time from the absolute deadline.
+let sleepDraft, sleepClockInterval, sleepPending = false;
+const twoDigits = (v) => String(v).padStart(2, '0');
+const localDate = (date) =>
+  `${date.getFullYear()}-${twoDigits(date.getMonth() + 1)}-${twoDigits(date.getDate())}`;
+const localTime = (date) => `${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`;
+function sleepDay(date) {
+  const day = localDate(date);
+  const now = new Date();
+  if (day === localDate(now)) return tr('今天', 'Today');
+  now.setDate(now.getDate() + 1);
+  return day === localDate(now) ? tr('明天', 'Tomorrow') : day;
+}
+function sleepLabel(mode) {
+  if (mode === 'countdown') return tr('倒计时', 'Countdown');
+  if (mode === 'daily') return tr('每天', 'Daily');
+  return tr('指定时间', 'One time');
+}
+function newSleepDraft() {
+  const active = system.sleep;
+  const next = new Date(Date.now() + 30 * 60000);
+  return {
+    id: active?.id,
+    mode: active?.mode || 'countdown',
+    minutes: String(active?.minutes || 30),
+    date: active?.date || localDate(next),
+    time: active?.time || localTime(next),
+    edited: false,
+  };
+}
+function sleepPlan() {
+  const { mode, minutes, date, time } = sleepDraft;
+  if (mode === 'countdown') {
+    if (!/^\d+$/.test(minutes) || +minutes < 1 || +minutes > 1440)
+      return { error: tr('请输入 1 到 1440 之间的整数。', 'Enter a whole number from 1 to 1440.') };
+    return { when: new Date(Date.now() + minutes * 60000), request: { mode, minutes: +minutes } };
+  }
+  const day = mode === 'once' ? date : localDate(new Date());
+  const when = new Date(`${day}T${time}`);
+  if (mode === 'daily' && when.getTime() <= Date.now()) when.setDate(when.getDate() + 1);
+  if (!Number.isFinite(when.getTime()) || localTime(when) !== time)
+    return { error: tr('请选择有效的本地时间。', 'Choose a valid local time.') };
+  if (when.getTime() <= Date.now())
+    return { error: tr('请选择未来的日期和时间。', 'Choose a date and time in the future.') };
+  return { when, request: mode === 'once' ? { mode, date, time } : { mode, time } };
+}
+function sleepScene() {
+  return `<svg class="sleep-scene" aria-hidden="true" viewBox="0 0 400 160" preserveAspectRatio="xMaxYMid slice">
+    <defs>
+      <radialGradient id="moon-glow"><stop stop-color="#f0fbcb" stop-opacity=".3"/><stop offset="1" stop-color="#64caaf" stop-opacity="0"/></radialGradient>
+      <linearGradient id="night-lake" x2="0" y2="1"><stop stop-color="#4ba69d"/><stop offset="1" stop-color="#16425c"/></linearGradient>
+    </defs>
+    <circle cx="280" cy="52" r="98" fill="url(#moon-glow)"/>
+    <g fill="#e4ffed">
+      <path d="M269 31a24 24 0 1 0 35 27 23 23 0 0 1-35-27Z" fill="#fff3c8"/>
+      <path d="M298 24l1.3 5.4L304 31l-4.7 1.6L298 38l-1.3-5.4L292 31l4.7-1.6zM196 63l1 4 4 1-4 1-1 4-1-4-4-1 4-1z"/>
+      <circle cx="352" cy="23" r="1.4"/><circle cx="231" cy="20" r="1"/><circle cx="319" cy="57" r="1"/>
+      <circle cx="127" cy="38" r="1"/><circle cx="194" cy="17" r="1"/><circle cx="151" cy="83" r="1.2"/>
+      <circle cx="238" cy="67" r="1.4"/><circle cx="366" cy="48" r="1"/><circle cx="168" cy="48" r="1"/>
+    </g>
+    <path d="M0 102L64 79Q83 70 123 95T198 92Q230 75 255 93T304 92L367 60L400 73V160H0Z" fill="#43878f"/>
+    <path d="M0 116L94 93Q113 86 161 107L250 118L316 98L379 71L400 78V160H0Z" fill="#286574"/>
+    <path d="M0 111H400V160H0Z" fill="url(#night-lake)"/>
+    <path d="M238 113h67m-48 4h29m-43 4h47m-21 5h17m-32 6h25" stroke="#d7f0cb" stroke-linecap="round" opacity=".48"/>
+    <path d="M0 160V73Q81 67 141 110T225 135L170 160ZM400 160H254L315 132Q329 128 310 124L286 119Q332 112 355 95L400 74Z" fill="#144456"/>
+    <path d="M0 160V99Q88 92 126 129T276 160ZM400 160H298Q355 142 366 126T400 106Z" fill="#0c3145"/>
+  </svg>`;
+}
+function renderSleepPage() {
+  const reset = !sleepDraft || (!sleepDraft.edited && sleepDraft.id !== system.sleep?.id);
+  if (reset) sleepDraft = newSleepDraft();
+  // Keep the input elements themselves alive through slow display scans so even
+  // a partially edited date field keeps its current segment and focus.
+  if (reset || $('#sleepPage')?.lang !== document.documentElement.lang) {
+    const fields = sleepDraft;
+    const mode = (v, glyph) => `<button data-a="sleep-mode" data-v="${v}">${icon(glyph, 16)}${sleepLabel(v)}</button>`;
+    main.innerHTML = `<section id="sleepPage" lang="${document.documentElement.lang}">
+      <div class="between sleep-heading"><h1>${tr('睡眠定时', 'Sleep timer')}</h1>
+        <button class="btn danger" data-a="cancel-sleep">${tr('取消定时', 'Cancel timer')}</button>
+      </div>
+      <div class="sleep-hero">
+        ${sleepScene()}
+        <div class="sleep-summary">
+          <span id="sleepLabel"></span>
+          <div id="sleepClock" role="timer" aria-live="off"></div>
+          <span id="sleepDetail"></span>
+        </div>
+      </div>
+      <fieldset class="sleep-config card">
+        <div class="segment" role="group" aria-label="${tr('定时方式', 'Timer mode')}">
+          ${mode('countdown', 'timer')}${mode('once', 'calendar')}${mode('daily', 'repeat')}
+        </div>
+        <div class="between sleep-inputs" id="sleepDuration">
+          <div class="flex">${[15, 30, 60, 120].map((v) =>
+            `<button class="btn" data-a="sleep-preset" data-v="${v}">${v < 60 ? tr(v + ' 分钟', v + ' min') : tr(v / 60 + ' 小时', v / 60 + ' hr')}</button>`,
+          ).join('')}</div>
+          <label class="flex"><input id="sleepMinutes" data-sleep-field="minutes" type="number" min="1" max="1440" step="1" value="${esc(fields.minutes)}" aria-label="${tr('自定义分钟数', 'Custom minutes')}">${tr('分钟', 'min')}</label>
+        </div>
+        <div class="flex sleep-inputs" id="sleepSchedule">
+          <label class="flex" id="sleepDay">${tr('日期', 'Date')}<input type="date" id="sleepDate" data-sleep-field="date" min="${localDate(new Date())}" value="${esc(fields.date)}"></label>
+          <label class="flex"><span id="sleepTimeLabel"></span><input type="time" id="sleepTime" lang="en-GB" data-sleep-field="time" value="${esc(fields.time)}"></label>
+        </div>
+        <div class="between sleep-apply">
+          <span class="sub" id="sleepPlan" role="status"></span>
+          <button class="btn primary" data-a="schedule-sleep"></button>
+        </div>
+      </fieldset>
+      <div class="sleep-note">${icon('info',16)}
+        <p>${tr('到时整台 Mac 会进入睡眠，提前 30 秒提醒。可以关闭窗口，请保持 LumaDesk 运行。', 'Your Mac will sleep at the scheduled time. You’ll get a 30-second warning. You can close this window, but keep LumaDesk running.')}</p>
+      </div>
+    </section>`;
+  }
+  updateSleepPage();
+  sleepClockInterval = setInterval(updateSleepClock, 1000);
+}
+function updateSleepPage() {
+  const active = system.sleep;
+  const { mode, minutes } = sleepDraft;
+  const countdown = mode === 'countdown';
+  $('.sleep-config').disabled = sleepPending;
+  const cancel = $('[data-a=cancel-sleep]');
+  cancel.hidden = !active;
+  cancel.disabled = sleepPending;
+  for (const option of main.querySelectorAll('[data-a=sleep-mode], [data-a=sleep-preset]')) {
+    const selected = option.dataset.v === (option.dataset.a === 'sleep-mode' ? mode : minutes);
+    option.classList.toggle('on', selected);
+    option.setAttribute('aria-pressed', String(selected));
+  }
+  $('#sleepDuration').hidden = !countdown;
+  $('#sleepSchedule').hidden = countdown;
+  $('#sleepDay').hidden = mode !== 'once';
+  $('#sleepTimeLabel').textContent = mode === 'daily' ? tr('每天', 'Every day at') : tr('时间', 'Time');
+  $('#sleepLabel').textContent = active ? tr('距离睡眠还有', 'Time until sleep') : tr('预计睡眠时间', 'Sleep time preview');
+  $('[data-a=schedule-sleep]').textContent = sleepPending
+    ? tr('正在更新…', 'Updating…')
+    : active ? tr('替换定时', 'Replace timer')
+    : countdown ? tr('开始倒计时', 'Start countdown') : tr('设定睡眠', 'Schedule sleep');
+  updateSleepClock();
+}
+function updateSleepClock() {
+  if (page !== 'sleep' || !$('#sleepPage')) return;
+  const active = system.sleep;
+  const { when, error } = sleepPlan();
+  const target = active ? new Date(active.at) : when;
+  const parts = (date) => `${sleepDay(date)} ${localTime(date)}`;
+  const seconds = active ? Math.max(0, Math.ceil((active.at - Date.now()) / 1000)) : 0;
+  const remaining = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(twoDigits).join(':');
+  const clock = active ? remaining : when ? localTime(when) : '––:––';
+  const detail = active ? `${parts(target)} · ${sleepLabel(active.mode)}`
+    : when ? `${sleepDay(when)} · ${tr('尚未开启', 'Not scheduled')}` : tr('尚未开启', 'Not scheduled');
+  const plan = $('#sleepPlan');
+  const preview = error || (sleepDraft.mode === 'daily'
+    ? tr(`每天 ${localTime(when)} 让 Mac 睡眠`, `Sleep daily at ${localTime(when)}`)
+    : tr(`${parts(when)} 让 Mac 睡眠`, `Mac sleeps ${sleepDay(when).toLowerCase()} at ${localTime(when)}`));
+  if ($('#sleepClock').textContent !== clock) $('#sleepClock').textContent = clock;
+  if ($('#sleepDetail').textContent !== detail) $('#sleepDetail').textContent = detail;
+  if (plan.textContent !== preview) plan.textContent = preview;
+  plan.classList.toggle('danger', !!error);
+  $('[data-a=schedule-sleep]').disabled = sleepPending || !!error;
+}
+window.sleepTimerChanged = (prefs) => {
+  if ((prefs.sleepRevision ?? -1) < (system.sleepRevision ?? -1)) return;
+  setSystem(prefs);
+  const indicator = $('#sleepIndicator');
+  if (indicator) indicator.hidden = !system.sleep;
+  if (page === 'sleep' && $('#sleepPage')) render();
+};
+async function saveSleep(cancel) {
+  if (page !== 'sleep' || sleepPending) return;
+  const { request } = sleepPlan();
+  const active = system.sleep;
+  if (cancel ? !active : !request) return;
+  sleepPending = true;
+  updateSleepPage();
+  try {
+    const prefs = cancel
+      ? await cmd('cancelSleep', { id: active.id })
+      : await cmd('scheduleSleep', active ? { ...request, replaceId: active.id } : request);
+    sleepDraft.edited = false;
+    window.sleepTimerChanged(prefs);
+  } catch (err) {
+    report(err);
+  } finally {
+    sleepPending = false;
+    if (page === 'sleep') updateSleepPage();
+  }
+}
 function settings() {
   const choices = [
     ['system', tr('跟随系统', 'Follow System')],
@@ -756,7 +953,7 @@ function settings() {
  ${setting(tr('外屏音量', 'Monitor volume'), tr('适用于支持音量控制的 DDC/CI 设备', 'For DDC/CI monitors with volume control.'), '<b>⌃ ⌥ → &nbsp; / &nbsp; ⌃ ⌥ ←</b>')}
  ${setting(tr('保持屏幕常亮', 'Keep displays awake'), tr('防止空闲时显示器自动休眠', 'Prevent display sleep while idle.'), toggle('awake', system.awake, tr('保持屏幕常亮', 'Keep displays awake')))}
  ${setting(tr('多屏亮度同步', 'Sync brightness'), tr('调整一台时同步其他实体屏的硬件亮度', 'Match hardware brightness across physical displays.'), toggle('sync', state.sync, tr('多屏亮度同步', 'Sync brightness')))}
- </div><div class="section"><h2>${tr('关于 LumaDesk', 'About LumaDesk')}</h2><span class="sub">0.7.1 · ${tr('Apple 芯片', 'Apple silicon')}</span></div>
+ </div><div class="section"><h2>${tr('关于 LumaDesk', 'About LumaDesk')}</h2><span class="sub">0.8.0 · ${tr('Apple 芯片', 'Apple silicon')}</span></div>
  <div class="card">${setting(tr('本地存储', 'Local storage'), tr('色彩预设与模式收藏仅保存在本机的用户资料库中。', 'Color presets and favorite modes stay in your Library folder on this Mac.'), '')}
  ${setting(tr('硬件兼容性', 'Hardware compatibility'), tr('部分扩展坞或线缆不支持 DDC/CI。避免同时使用多个显示器控制工具。', 'Some docks and cables block DDC/CI. Use one display utility at a time.'), '')}</div></div>`;
 }
@@ -766,6 +963,11 @@ function render() {
   if (!d && page === 'device') page = 'arrange';
   syncSecondaryMenu();
   renderSide();
+  clearInterval(sleepClockInterval);
+  if (page === 'sleep') {
+    renderSleepPage();
+    return;
+  }
   const rgb = $('#rgb')?.open;
   main.innerHTML =
     roleBar() +
@@ -931,7 +1133,7 @@ window.openFromMenu = async ({ page: dest, id, uuid, mode }) => {
   if (dialog.open || switching || trialTimer) return;
   try {
     const devicePage = ['light', 'sound', 'modes', 'info'].includes(dest);
-    if (!devicePage && !['arrange', 'settings', 'virtual'].includes(dest)) return;
+    if (!devicePage && !['arrange', 'settings', 'sleep', 'virtual'].includes(dest)) return;
     page = devicePage ? 'device' : dest === 'virtual' ? 'arrange' : dest;
     if (devicePage) tab = dest;
     if (uuid && state.displays.some((s) => s.uuid === uuid && !s.main && !s.virtual))
@@ -1107,6 +1309,12 @@ let dragging = false,
   checkTimer;
 main.addEventListener('input', (e) => {
   const el = e.target;
+  if (el.dataset.sleepField) {
+    sleepDraft[el.dataset.sleepField] = el.value;
+    sleepDraft.edited = true;
+    updateSleepPage();
+    return;
+  }
   if (el.id === 'query') {
     query = el.value;
     $('.modebox').innerHTML = modeRows();
@@ -1206,6 +1414,24 @@ async function act(btn) {
   }
   if (a === 'secondary-toggle') return switchScreen();
   if (a === 'reconnect') return switchScreen(btn.dataset.uuid);
+  if (a === 'sleep') {
+    page = 'sleep';
+    main.scrollTop = 0;
+    render();
+    return;
+  }
+  if (a === 'sleep-mode' || a === 'sleep-preset') {
+    if (sleepPending) return;
+    sleepDraft.edited = true;
+    if (a === 'sleep-mode') sleepDraft.mode = v;
+    else {
+      sleepDraft.minutes = v;
+      $('#sleepMinutes').value = v;
+    }
+    updateSleepPage();
+    return;
+  }
+  if (a === 'cancel-sleep' || a === 'schedule-sleep') return saveSleep(a === 'cancel-sleep');
   if (switching && !['awake', 'tab', 'arrange', 'settings'].includes(a)) return;
   if (a === 'device' || a === 'focus') {
     if (a === 'device') {
